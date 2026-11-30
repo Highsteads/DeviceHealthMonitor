@@ -5,6 +5,10 @@ nav_order: 10
 
 # Version history
 
+## 2.15.2 — 30 November 2026
+
+Housekeeping only: nothing changes in how the plugin works. The long version history at the top of plugin.py now lives only in the changelog.
+
 ## 2.15.1 — 17 November 2026
 
 - **A Pushover message that could not be sent is explained in the Event Log.** With the internet down the warning read "unable to convert python exception", which says nothing. It now says "the Pushover plugin could not send it, most often because the internet is down", followed by the title and text of the message. The message is still sent again at the next check, as before.
