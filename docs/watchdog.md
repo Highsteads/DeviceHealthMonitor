@@ -26,10 +26,20 @@ A plugin you have disabled, or one that is not installed, is left alone. A plugi
 
 ## What it does about it
 
-- **In Dry-run**, which is how it starts, it writes a warning to the Event Log starting **[DRY RUN]** and sends a Pushover message saying what it would restart and why, but does not restart anything. It keeps to the same cooldown and daily limit as a real restart, so you get the messages you would get for real, not one at every check. When a plugin reaches its daily limit you get one message saying it would now need attention. Leave it like this until you have seen a few of these and agree with them.
+- **In Dry-run**, which is how it starts, it writes a warning to the Event Log starting **[DRY RUN]** and sends a Pushover message headed "... would have been restarted", saying why, but does not restart anything. It keeps to the same cooldown and daily limit as a real restart, so you get the messages you would get for real, not one at every check. When a plugin reaches its daily limit you get one message saying it would now need attention. Leave it like this until you have seen a few of these and agree with them.
 - **Once Dry-run is off**, it restarts the plugin, writes a warning to the Event Log, and sends a Pushover message saying which restart of the day it was.
 
 Each plugin has a **cooldown**, a number of minutes after a restart before it may be restarted again, and a **daily limit** on restarts. When a plugin is still failing after its daily limit, the watchdog stops restarting it and sends one high-priority Pushover message saying it **needs attention**. If a restart itself fails, you get a high-priority message about that too. The counts start again each day, or when you choose **Reset Watchdog Restart Counters**.
+
+### When a restart did not help
+
+Some plugins go quiet because their devices have nothing to say, not because the plugin has stopped. A restart cannot change that. If the watchdog restarts a plugin for being quiet and, once the cooldown has passed, none of its devices has been heard from since, it stops restarting that plugin for being quiet and sends one Pushover message headed **Restarting ... did not help**. It does not send that message again for a week.
+
+It is not switched off. A crash is still restarted straight away, and as soon as one of the plugin's devices is heard from again, the watchdog goes back to restarting it for being quiet as normal. **Reset Watchdog Restart Counters** clears this too. If a plugin keeps getting this message, give it a longer time limit, or `null` for never, under **overrides**.
+
+### If Pushover cannot be reached
+
+A watchdog message that cannot be sent is kept, up to five of them, and sent at a later check once Pushover answers again, with a line saying when it was meant to arrive. A restart of Device Health Monitor does not lose them.
 
 ## Time limits
 
@@ -53,7 +63,7 @@ Plugins whose habits are known have limits of their own:
 
 **Never** means the plugin is only checked for having crashed, never for being quiet. Broadlink RF only sends and never hears anything back, Humax Aura only speaks while the television is in use, and Z-Wave Controller Backup only changes when you run a backup, so silence tells you nothing about any of them.
 
-Any other plugin the watchdog finds is judged as wedged after **Auto-discovered default stale threshold** in the plugin's settings, 60 minutes to start with, with a 30-minute cooldown and three restarts a day. That is deliberately generous, so a plugin the watchdog has only just found is not restarted for being quiet.
+Any other plugin the watchdog finds is judged as wedged after **Auto-discovered default stale threshold** in the plugin's settings, 60 minutes to start with, with a 30-minute cooldown and three restarts a day. A plugin whose devices only speak now and then may still be restarted once for being quiet, which is when the watchdog learns that a restart did not help (see above). Give such a plugin a time limit of its own, or `null` for never, under **overrides**.
 
 ## Changing the rules
 
@@ -84,4 +94,6 @@ For example, to give Shelly Direct 30 minutes instead of 15, add an entry for it
 
 Earlier versions wrote a copy of every built-in limit into a new file, and that copy stayed in charge after the built-in limits changed. The first time version 2.11.0 reads such a file, it takes out everything that is still exactly as it was written, keeps every change you made, and saves a copy of the old file beside it. If you had changed the time limit for other plugins in the file and left the setting alone, your figure is moved into the setting for you.
 
-If the file cannot be read, the Event Log says so, and the watchdog uses its built-in rules until it is put right.
+If the file cannot be read, the Event Log says so once, and the watchdog keeps the rules it last read from the file. Until the file is put right it still restarts a plugin that has crashed, but holds back every restart for being quiet, because a limit you had lengthened may have been lost with the file. The Event Log says when the file reads again.
+
+A value it cannot use, such as a word where a number should be or a time limit of 0, is left out and the built-in value used instead. The Event Log names it once. A `max_per_day` of 0 means never restart: the watchdog sends you one message instead, the first time the plugin fails each day.

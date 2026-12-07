@@ -103,20 +103,23 @@ class TestPresenceGateOnDevices:
         plugin.presence_gated_by_id = {QASHQAI_ID: [CLIVE_ID, JANE_ID]}
 
     def test_car_out_with_clive_is_not_offline(self, plugin_mod, plugin):
-        """Fails before the change: the unreachable car monitor was reported."""
+        """Fails before the change: the unreachable car monitor was reported.
+
+        Held back means NO VERDICT (None), not healthy (2.16.0): (False, "") told
+        the scan the device had recovered."""
         self._gate(plugin)
         plugin_mod.indigo.devices[CLIVE_ID] = presence(CLIVE_ID, "Presence - Clive", "away")
         plugin_mod.indigo.devices[JANE_ID] = presence(JANE_ID, "Presence - Jane", "home")
         offline, reason = plugin._check_device_health(qashqai())
-        assert offline is False
-        assert reason == ""
+        assert offline is None
+        assert reason is None
 
     def test_car_out_with_jane_is_not_offline(self, plugin_mod, plugin):
         self._gate(plugin)
         plugin_mod.indigo.devices[CLIVE_ID] = presence(CLIVE_ID, "Presence - Clive", "home")
         plugin_mod.indigo.devices[JANE_ID] = presence(JANE_ID, "Presence - Jane", "away")
         offline, _ = plugin._check_device_health(qashqai())
-        assert offline is False
+        assert offline is None
 
     def test_both_home_is_still_offline(self, plugin_mod, plugin):
         self._gate(plugin)

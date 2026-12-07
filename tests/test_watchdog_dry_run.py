@@ -54,7 +54,7 @@ def test_dry_run_respects_the_daily_limit_and_says_so_once(indigo_mod, plugin, p
     titles = [props["msgTitle"] for _, props in pushover.sent]
     assert len([t for t in titles if "would need attention" in t]) == 1
     assert len([t for t in titles if "would need attention" not in t]) == 2   # max_per_day
-    assert all(t.startswith("[DRY RUN]") for t in titles)
+    assert all(t.startswith("Flaky Plugin would") for t in titles)
 
 
 def test_the_dry_count_starts_again_the_next_day(indigo_mod, plugin, pushover):

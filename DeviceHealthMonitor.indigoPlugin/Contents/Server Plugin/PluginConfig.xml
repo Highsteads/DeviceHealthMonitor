@@ -118,7 +118,7 @@
         <Label>Auto-discovered default stale threshold (minutes)</Label>
     </Field>
     <Field id="label_watchdogDefaultStaleMin_info" type="label">
-        <Label>Wedge threshold for auto-discovered plugins that have no tuned override. Generous by default so a newly-seen plugin is never nuisance-restarted; tune individual plugins in watchdog_plugins.json.</Label>
+        <Label>Wedge threshold for auto-discovered plugins that have no tuned override. A plugin whose devices only report when something happens can look wedged at this figure: if a restart brings no traffic back, the watchdog stops restarting it for being quiet and says so. Tune individual plugins in watchdog_plugins.json.</Label>
     </Field>
 
     <Field id="sep_debug" type="separator"/>

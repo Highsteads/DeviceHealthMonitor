@@ -65,7 +65,7 @@ Write a file called `presence_gated.json` in the same folder as `quiet_devices.j
 
 - **id** is the device that goes out with you.
 - **presence_ids** are the presence devices to read. The alert is held back while **any** of them reads `away`.
-- The alert is held back only when every presence device gives a clear answer, `home` or `away`. If one is missing or unknown, the alert goes out as it always did, because a sensor that has stopped answering must not hide a real fault.
+- The alert is held back only when every presence device gives a clear answer, `home` or `away`, that is no more than three hours old. If one is missing, unknown or older than that, the alert goes out as it always did, because a sensor that has stopped answering must not hide a real fault.
 - With every presence device on `home`, the alert goes out as normal.
 - The plugin never creates this file. With no file, nothing is held back. Edits take effect at the next check, so there is no need to restart.
 

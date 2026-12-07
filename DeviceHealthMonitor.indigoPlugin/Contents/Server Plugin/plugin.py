@@ -4,9 +4,9 @@
 # Description: Device Health Monitor — scans all physical devices for offline/stale
 #              status and sends consolidated Pushover alerts, AND auto-discovers
 #              comms plugins, restarting any that crash or wedge.
-# Author:      CliveS & Claude Sonnet 5.5
-# Date:        30-11-2026
-# Version:     2.15.2
+# Author:      CliveS & Claude Opus 5.5
+# Date:        07-12-2026 22:15
+# Version:     2.16.0
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -267,7 +267,7 @@ def error_reason(protocol, error_state):
 
 PLUGIN_ID      = "com.clives.indigoplugin.device-health-monitor"
 PLUGIN_NAME    = "Device Health Monitor"
-PLUGIN_VERSION = "2.15.2"
+PLUGIN_VERSION = "2.16.0"
 
 EXCLUSIONS_FILE = os.path.expanduser(
     "~/Documents/Indigo/DeviceHealthMonitor/exclusions.json"
@@ -609,11 +609,229 @@ POST_RESTART_GRACE_MIN = 5
 WATCHDOG_STARTUP_GRACE_MIN = 10
 WATCHDOG_GAP_MIN           = 30
 
+
+def watchdog_gap_limit(scan_interval_sec):
+    """Minutes between two watchdog checks that mean the Mac slept or Indigo stopped. (2.16.0)
+
+    Measured against the cadence, not a fixed 30. At the offered "Every 30 minutes"
+    every gap is 30 minutes plus the scan's own run time, so a fixed 30 started a
+    fresh start-up grace at every check and the watchdog never judged anything.
+    """
+    try:
+        interval_min = float(scan_interval_sec) / 60.0
+    except (TypeError, ValueError):
+        interval_min = 10.0
+    if not math.isfinite(interval_min) or interval_min < 0:
+        interval_min = 10.0
+    return max(float(WATCHDOG_GAP_MIN), 2.0 * interval_min + 5.0)
+
+
+# A restart writes to a plugin's devices as it starts (Z-Wave Lock sets the lock's
+# clock 30 seconds after every start, and writes lockAnswering in deviceStartComm),
+# which refreshes their comm time. A comm no later than this many minutes after a
+# restart is the restart's own doing, not the plugin hearing from anything.
+RESTART_WRITES_MIN = 5
+
+# The "restarting did not help" message is said once in this many days per plugin;
+# later latches in that time are logged only. The latch itself is never muted.
+QUIET_LATCH_TELL_DAYS = 7
+
+# Messages about a restart that Pushover could not take are kept (persisted with the
+# restart counts) and sent at a later check. At most this many per plugin.
+WATCHDOG_OUTBOX_MAX = 5
+
+# Indigo's "never communicated" is a date in 2000, not None (the Conformance probes
+# read "last comm 14 million minutes ago"). Anything before this is no comm at all.
+COMM_SENTINEL_BEFORE = datetime(2001, 1, 1)
+# The class itself, held apart from the module name `datetime`, which the tests
+# replace with a frozen-clock subclass; isinstance against that would refuse a real one.
+_DATETIME = datetime
+
+
+def real_comm(when):
+    """A lastSuccessfulComm that records real contact, or None. (2.16.0)"""
+    if not isinstance(when, _DATETIME):
+        return None
+    try:
+        return when if when >= COMM_SENTINEL_BEFORE else None
+    except TypeError:
+        return None
+
+
+def clean_watchdog_policy(pol):
+    """One rules-file policy with every value checked. Pure: (clean, problems). (2.16.0)
+
+    The file is edited by hand, so each value is coerced here, once, instead of at
+    every use. stale_minutes null or "never" is transmit-only; anything else must be
+    a number of minutes above 0, or it is left out so the built-in limit applies.
+    enabled goes through as_bool, so the text "false" switches watching off.
+    max_per_day 0 or below means report only, never restart.
+    """
+    clean, problems = {}, []
+
+    def number(value):
+        if isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        return num if math.isfinite(num) else None
+
+    for key, value in (pol or {}).items():
+        if key == "stale_minutes":
+            if value is None or (isinstance(value, str)
+                                 and value.strip().lower() in ("never", "null", "none")):
+                clean[key] = None
+                continue
+            num = number(value)
+            if num is None or num <= 0:
+                problems.append(f"stale_minutes {value!r} is not a number of minutes above 0, "
+                                f"so the built-in limit is used")
+                continue
+            clean[key] = num
+        elif key == "cooldown_minutes":
+            num = number(value)
+            if num is None or num < 0:
+                problems.append(f"cooldown_minutes {value!r} is not a number of minutes, "
+                                f"so the built-in cooldown is used")
+                continue
+            clean[key] = num
+        elif key == "max_per_day":
+            num = number(value)
+            if num is None:
+                problems.append(f"max_per_day {value!r} is not a whole number, "
+                                f"so the built-in daily limit is used")
+                continue
+            clean[key] = max(int(num), 0)
+        elif key == "enabled":
+            clean[key] = as_bool(value, True)
+        else:
+            clean[key] = value
+    return clean, problems
+
+
+def _limit_words(minutes):
+    """A time limit as a person says it: '15 minutes', 'an hour', 'three hours'."""
+    try:
+        minutes = float(minutes)
+    except (TypeError, ValueError):
+        return "its time limit"
+    if minutes >= 60 and minutes % 60 == 0:
+        return _counted(int(minutes // 60), "hour")
+    if minutes == 1:
+        return "a minute"
+    return f"{minutes:g} minutes"
+
+
+def _times_word(n):
+    n = int(n)
+    return {1: "once", 2: "twice"}.get(n, f"{number_word(n)} times")
+
+
+def restart_error_words(exc):
+    """An error Indigo gave for a restart, safe for a Pushover sentence."""
+    text = str(exc).strip() or exc.__class__.__name__
+    text = text.encode("ascii", "replace").decode("ascii")
+    for ch in "=|()\n\r\t":
+        text = text.replace(ch, " ")
+    text = " ".join(text.replace('"', "'").split())
+    if len(text) > 200:
+        text = text[:197].rstrip() + "..."
+    return text
+
+
+def _watchdog_detail(verdict, reason, present=False):
+    """Why a plugin was judged failed, as the end of a sentence starting 'because'."""
+    if verdict == "crashed":
+        return "it has stopped running" if present else "it had stopped running"
+    age, limit, n = (getattr(reason, "age_min", None), getattr(reason, "stale_min", None),
+                     getattr(reason, "devices", None))
+    if age is None or limit is None or not n:
+        return "it has gone quiet" if present else "it had gone quiet"
+    has = "has" if present else "had"
+    if n == 1:
+        lead = f"its one device {has} not been heard from"
+    else:
+        lead = f"none of its {number_word(n)} devices {has} been heard from"
+    return (f"{lead} for {span_words(age / 60.0)}, and it is allowed "
+            f"{_limit_words(limit)} of quiet")
+
+
+def watchdog_text(kind, label, verdict="", reason="", now=None, count=0, cap=0,
+                  error=None, restarted_at=None):
+    """Title and body of a watchdog Pushover, in plain English. Pure. (2.16.0)
+
+    kind: restarted, dry_run, failed, needs_attention, dry_needs_attention,
+    report_only or did_not_help. Until 2.16.0 these were raw text such as
+    "wedged: newest of 1 device(s) last comm 70m ago (threshold 60m)".
+    """
+    now  = now or datetime.now()
+    when = clock_words(now)
+    cap_words = f"out of {number_word(cap)} allowed"
+    if kind == "restarted":
+        title = f"{label} was restarted"
+        lines = [f"Device Health Monitor restarted {label} at {when} because "
+                 f"{_watchdog_detail(verdict, reason)}.",
+                 f"That is the {ordinal_word(count)} restart today, {cap_words}."]
+    elif kind == "dry_run":
+        title = f"{label} would have been restarted"
+        lines = [f"Device Health Monitor would have restarted {label} at {when} because "
+                 f"{_watchdog_detail(verdict, reason)}.",
+                 "The watchdog is in dry run, so nothing was restarted.",
+                 f"That is the {ordinal_word(count)} time today, {cap_words}."]
+    elif kind == "failed":
+        title = f"{label} could not be restarted"
+        lines = [f"Device Health Monitor tried to restart {label} at {when} because "
+                 f"{_watchdog_detail(verdict, reason)}, but Indigo would not restart it "
+                 f"and said \"{restart_error_words(error)}\".",
+                 f"That was the {ordinal_word(count)} try today, {cap_words}."]
+    elif kind == "needs_attention":
+        title = f"{label} needs attention"
+        lines = [f"{label} is still not working, because "
+                 f"{_watchdog_detail(verdict, reason, present=True)}.",
+                 f"{number_word(count).capitalize()} "
+                 f"{'restart' if count == 1 else 'restarts'} today "
+                 f"{'has' if count == 1 else 'have'} not put it right, so the watchdog has "
+                 f"stopped restarting it until tomorrow and it needs looking at.",
+                 "Its own lines in the Indigo Event Log are the place to start."]
+    elif kind == "dry_needs_attention":
+        title = f"{label} would need attention"
+        lines = [f"{label} is still not working, because "
+                 f"{_watchdog_detail(verdict, reason, present=True)}.",
+                 f"The watchdog is in dry run and would have restarted it "
+                 f"{_times_word(count)} today.",
+                 "Out of dry run it would now stop restarting it until tomorrow and ask "
+                 "for it to be looked at."]
+    elif kind == "report_only":
+        title = f"{label} needs attention"
+        lines = [f"{label} is not working, because "
+                 f"{_watchdog_detail(verdict, reason, present=True)}.",
+                 "It is set never to be restarted by the watchdog, so it needs looking at."]
+    elif kind == "did_not_help":
+        title = f"Restarting {label} did not help"
+        since = when_words(restarted_at, now) if isinstance(restarted_at, _DATETIME) else "earlier"
+        lines = [f"Device Health Monitor last restarted {label} at {since}, and none of its "
+                 f"devices has been heard from since, apart from what the plugin writes as "
+                 f"it starts.",
+                 f"A restart cannot fix silence like that, so the watchdog will not restart "
+                 f"{label} again for being quiet until one of its devices is heard from.",
+                 "It will still restart it if it stops running.",
+                 f"If {label} is quiet by design, give it \"stale_minutes\": null under "
+                 f"overrides in watchdog_plugins.json. If it should be talking, it needs "
+                 f"looking at."]
+    else:
+        raise ValueError(f"unknown watchdog message kind {kind!r}")
+    return title, cap_body(lines)
+
 # The watchdog AUTO-DISCOVERS plugins to watch: any plugin that owns at least one
-# enabled, configured device maintaining lastSuccessfulComm is a candidate, unless
+# enabled, configured device that has really communicated is a candidate, unless
 # excluded. Crashed-detection (enabled but not running) applies to every candidate;
-# staleness-detection uses a tuned threshold if we have one, else a generous
-# discovered default so a newly-seen plugin is never nuisance-restarted.
+# staleness-detection uses a tuned threshold if we have one, else the discovered
+# default (the Configure dialog's figure, 60 minutes to start with). That default is
+# NOT generous for a plugin whose devices only report when something happens: the
+# "restarting did not help" latch (2.16.0) is what stops one being restarted to the
+# daily cap every day, and a tuned override is still the proper answer.
 
 # Tuned per-plugin thresholds (applied to discovered plugins whose cadence we know).
 #   stale_minutes / cooldown_minutes / max_per_day / enabled
@@ -683,8 +901,10 @@ WATCHDOG_DENYLIST = {
     "io.thechad.indigoplugin.pushover",                        # notifications
 }
 
-# Policy for auto-discovered plugins with no tuned override (generous so a newly-seen
-# plugin is never nuisance-restarted before you tune it). stale_minutes ALWAYS comes
+# Policy for auto-discovered plugins with no tuned override. Not generous for an
+# event-driven plugin (Z-Wave Lock was restarted to the cap three nights running in
+# December 2026 at this default): the quiet latch limits that to one restart per
+# quiet spell, and an override is the proper answer. stale_minutes ALWAYS comes
 # from the "Auto-discovered default stale threshold" preference — from 2.11.0 the
 # rules file cannot override it, because until then the file's copy silently won and
 # the setting did nothing after the first run.
@@ -993,6 +1213,13 @@ class Plugin(indigo.PluginBase):
         self.watchdog_overrides: dict          = {}
         self.watchdog_exclude: set             = set()
         self.watchdog_discovered_default: dict = {}
+        # The last rules file that parsed (2.16.0). A file broken by a hand edit
+        # keeps this in force rather than dropping its excludes and overrides, and
+        # staleness restarts are held until it reads again (crash restarts carry on).
+        self._watchdog_last_good: tuple | None = None
+        self._watchdog_file_broken: bool       = False
+        self._watchdog_bad_mtime               = None
+        self._policy_warned: set[str]          = set()
         self._load_watchdog_config()
         # Start-up / wake grace for the watchdog (see WATCHDOG_STARTUP_GRACE_MIN).
         # In memory on purpose: a restart of this plugin should start a fresh grace.
@@ -1074,16 +1301,34 @@ class Plugin(indigo.PluginBase):
     def runConcurrentThread(self):
         self.sleep(30)  # brief delay to let Indigo finish loading devices
         while True:
-            try:
-                self._load_exclusions()       # reload each cycle — edits take effect without restart
-                self._load_quiet_devices()    # same, so a quiet threshold can be tuned live
-                self._load_presence_gated()   # and the presence gate
-                self._run_scan()
-                self._load_watchdog_config()  # reload each cycle too
-                self._run_plugin_watchdog()
-            except Exception as e:
-                log(f"Cycle error: {e}", level="ERROR")
+            self._run_cycle()
             self.sleep(self.scan_interval_sec)
+
+    def _run_cycle(self):
+        """One scan and one watchdog check, each stage in its own try. (2.16.0)
+
+        Until 2.16.0 one try covered the lot, so a fault in the device scan that
+        recurred every cycle also switched off the plugin watchdog for as long as
+        it lasted. The watchdog now runs whatever the scan does.
+        """
+        stages = (
+            ("reloading the device files", self._reload_device_files),
+            ("the device scan",            self._run_scan),
+            ("reloading the watchdog rules", self._load_watchdog_config),
+            ("the plugin watchdog",        self._run_plugin_watchdog),
+        )
+        for what, stage in stages:
+            try:
+                stage()
+            except self.StopThread:
+                raise
+            except Exception as e:
+                log(f"Cycle error in {what}: {e}", level="ERROR")
+
+    def _reload_device_files(self):
+        self._load_exclusions()       # reload each cycle — edits take effect without restart
+        self._load_quiet_devices()    # same, so a quiet threshold can be tuned live
+        self._load_presence_gated()   # and the presence gate
 
     def _run_scan(self):
         now       = datetime.now()
@@ -1091,6 +1336,7 @@ class Plugin(indigo.PluginBase):
         recovered = []
         heard: dict[int, datetime | None] = {}   # pending dev_id -> last heard from
         self._prune_drops(now)
+        self._z2m_no_clock_now = set()           # filled by _check_z2m (2.16.0)
 
         disabled_now: dict[int, str] = {}   # watched, not excluded, disabled: id -> name
         for dev in indigo.devices:
@@ -1133,7 +1379,11 @@ class Plugin(indigo.PluginBase):
                 # cannot separate healthy from dead here (measured 09-09-2026 — the
                 # two interleave from 2191h to 15098h), but a ping can, and it sets
                 # the errorState this check already trusts. See zwave_probe_due.
-                self._probe_quiet_zwave(dev, now)
+                # Guarded per device (2.16.0): one odd node must not end the scan.
+                try:
+                    self._probe_quiet_zwave(dev, now)
+                except Exception as e:
+                    log(f"Could not check whether to probe {dev.name}: {e}", level="WARNING")
                 # Clear an undelivered entry silently: it recovered before we ever
                 # managed to tell anyone, so there is no alert to report recovery from.
                 self._undelivered.discard(dev.id)
@@ -1143,6 +1393,7 @@ class Plugin(indigo.PluginBase):
                     log(f"[RECOVERED] {dev.name}")
 
         self._note_disabled_changes(disabled_now)
+        self._warn_z2m_no_clock()
 
         # A deleted device is never seen by the loop above, so its latch could
         # never be cleared and it sat in alerted_json for good — two devices
@@ -1362,7 +1613,10 @@ class Plugin(indigo.PluginBase):
             if offline and self._presence_gate_suppresses(dev):
                 if self.debug:
                     log(f"{dev.name}: {reason} — held back, a presence device reads away")
-                return False, ""
+                # NO VERDICT, not (False, ""), which means HEALTHY (2.16.0). A device
+                # already latched offline was announced [RECOVERED] on every outing
+                # and paged again as a new outage when the person came home.
+                return None, None
             return offline, reason
         except Exception as e:
             log(f"Error checking {dev.name}: {e}", level="ERROR")
@@ -1569,16 +1823,57 @@ class Plugin(indigo.PluginBase):
                     f"not seen for {hours:.1f}h (threshold {thresh:g}h{note})",
                     f"has not been heard from for {span_words(hours)}",
                     "has gone quiet"))
+        elif (getattr(dev, "states", None) or {}).get("lastSeen") in (None, ""):
+            # No lastSeen at all: zigbee2mqtt's last_seen setting is off (its
+            # default), or the device has not reported yet. The silence check
+            # cannot run, which _warn_z2m_no_clock says once per device (2.16.0).
+            self.__dict__.setdefault("_z2m_no_clock_now", set()).add(dev.id)
         # A quiet device is exempt from SILENCE, never from a fault the stack has
         # actively reported. z2m marking it offline is exactly that.
-        avail = dev.states.get("availability", "online")
+        avail = dev.states.get("availability", "")
         if avail == "offline":
             verdict, reason = self._z2m_offline_verdict(dev, last)
             if not verdict:
                 return verdict, reason
             return self._z2m_probe_verdict(dev, reason)
         self._z2m_probes.pop(dev.id, None)
+        if last is None and avail != "online":
+            # No clock and no availability (z2mbridge seeds it as "", and
+            # zigbee2mqtt's availability is off by default): there is no evidence
+            # either way, so no verdict, rather than calling it healthy (2.16.0).
+            return None, None
         return False, ""
+
+    def _warn_z2m_no_clock(self):
+        """One WARNING naming z2m devices newly found with no lastSeen. (2.16.0)
+
+        Without it, an install on zigbee2mqtt's defaults (last_seen off) could
+        never have a Zigbee device reported for going quiet, and nothing said so.
+        Said once per device; a device that gains a lastSeen and loses it again is
+        named again.
+        """
+        now_ids = self.__dict__.get("_z2m_no_clock_now") or set()
+        warned  = self.__dict__.get("_z2m_no_clock_warned") or set()
+        new_ids = sorted(now_ids - warned)
+        self._z2m_no_clock_warned = set(now_ids)
+        if not new_ids:
+            return
+        names = []
+        for dev_id in new_ids:
+            try:
+                names.append(indigo.devices[dev_id].name)
+            except Exception:
+                names.append(str(dev_id))
+        shown = ", ".join(names[:10])
+        if len(names) > 10:
+            shown += f" and {number_word(len(names) - 10)} more"
+        count = number_word(len(names)).capitalize()
+        log(f"{count} Zigbee {'device has' if len(names) == 1 else 'devices have'} no "
+            f"last-seen time from zigbee2mqtt, so {'it' if len(names) == 1 else 'they'} "
+            f"cannot be checked for going quiet: {shown}. A device that has only just "
+            f"joined gets one when it first reports. If they all say this, turn on "
+            f"last_seen in zigbee2mqtt's settings (Advanced, Last seen, ISO 8601).",
+            level="WARNING")
 
     # A mains device that ignores two direct reads in a row is not there. One
     # failed read is a collision; two, ten minutes apart, is an absence.
@@ -2071,10 +2366,27 @@ class Plugin(indigo.PluginBase):
         states = []
         for pid in pids:
             try:
-                states.append(indigo.devices[pid].states.get("presence"))
+                presence = indigo.devices[pid]
+                states.append(presence.states.get("presence")
+                              if self._presence_reading_is_fresh(presence) else None)
             except Exception:
                 states.append(None)
         return presence_gate_away(states)
+
+    # A presence device not written for this long is not evidence (2.16.0). UniFi
+    # Health rewrites its client devices at every poll, home or away, so a reading
+    # this old means the presence plugin itself has stopped, and a frozen "away"
+    # would otherwise hide the gated device for as long as it stayed frozen.
+    PRESENCE_MAX_AGE_HOURS = 3
+
+    def _presence_reading_is_fresh(self, presence):
+        """True when a presence device has been written recently. Fails towards alerting."""
+        when = real_comm(getattr(presence, "lastSuccessfulComm", None))
+        if when is None:
+            when = real_comm(getattr(presence, "lastChanged", None))
+        if when is None:
+            return False
+        return self._hours_since(when) <= self.PRESENCE_MAX_AGE_HOURS
 
     def _load_quiet_devices(self):
         try:
@@ -2296,28 +2608,89 @@ class Plugin(indigo.PluginBase):
         overrides = {pid: dict(pol) for pid, pol in WATCHDOG_OVERRIDES.items()}
         exclude   = set(WATCHDOG_DENYLIST)
         default   = dict(DISCOVERED_DEFAULT)
+        problems: list[str] = []
         try:
             if os.path.exists(WATCHDOG_CONFIG_FILE):
                 with open(WATCHDOG_CONFIG_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("the file does not hold a JSON object")
                 schema = _as_int(data.get("schema", 0), 0)
                 if schema < WATCHDOG_SCHEMA:
                     data = self._migrate_watchdog_file(data, schema)
                 for pid, pol in (data.get("overrides") or {}).items():
                     if isinstance(pol, dict):
+                        clean, bad = clean_watchdog_policy(pol)
+                        problems += [f"Watchdog rules for {pid}: {b}" for b in bad]
                         overrides.setdefault(pid, {})
-                        overrides[pid].update(pol)
+                        overrides[pid].update(clean)
                 for pid in (data.get("exclude") or []):
                     exclude.add(pid)
                 for pid in (data.get("include") or []):
                     exclude.discard(pid)
                 if isinstance(data.get("discovered_default"), dict):
-                    default.update(data["discovered_default"])
+                    clean, bad = clean_watchdog_policy(
+                        {k: v for k, v in data["discovered_default"].items()
+                         if k != "stale_minutes"})
+                    problems += [f"Watchdog rules, discovered_default: {b}" for b in bad]
+                    default.update(clean)
                     self._note_ignored_file_stale(data["discovered_default"])
             else:
                 self._write_watchdog_config()
         except Exception as e:
-            log(f"Watchdog: failed to load config ({e}) — using built-in defaults", level="WARNING")
+            self._watchdog_rules_unreadable(e)
+            return
+        self.__dict__["_watchdog_last_good"] = (
+            {pid: dict(pol) for pid, pol in overrides.items()}, set(exclude), dict(default))
+        if self.__dict__.get("_watchdog_file_broken"):
+            log(f"Watchdog: {WATCHDOG_CONFIG_FILE} reads again, so its rules apply and "
+                f"plugins that have gone quiet are restarted again")
+        self._watchdog_file_broken = False
+        self._watchdog_bad_mtime   = None
+        # Each problem once, while it lasts (2.16.0); a fixed entry that breaks
+        # again is warned about again.
+        warned = self.__dict__.get("_policy_warned") or set()
+        for problem in problems:
+            if problem not in warned:
+                log(problem, level="WARNING")
+        self._policy_warned = set(problems)
+        self._apply_watchdog_policy(overrides, exclude, default)
+
+    def _watchdog_rules_unreadable(self, error):
+        """Keep the last good rules when the file cannot be read. (2.16.0)
+
+        Until 2.16.0 a stray comma fell back to the built-ins, which dropped the
+        file's excludes and transmit-only overrides, so plugins the file protects
+        (GarageDoor, Z-Wave Lock here) came back under the 60-minute default and
+        could be restarted to their daily cap. Now the last good rules stay in force,
+        restarts for being quiet are held until the file reads again (a crashed
+        plugin is still restarted), and the ERROR is logged once per version of
+        the file rather than every ten minutes.
+        """
+        try:
+            mtime = os.path.getmtime(WATCHDOG_CONFIG_FILE)
+        except OSError:
+            mtime = None
+        if not self.__dict__.get("_watchdog_file_broken") or self.__dict__.get(
+                "_watchdog_bad_mtime") != mtime:
+            kept = ("the rules it last read stay in force"
+                    if self.__dict__.get("_watchdog_last_good") else
+                    "the built-in rules apply")
+            log(f"Watchdog: cannot read {WATCHDOG_CONFIG_FILE} ({error}). Until it is put "
+                f"right {kept}, and no plugin is restarted for being quiet; a plugin that "
+                f"stops running is still restarted.", level="ERROR")
+        self._watchdog_file_broken = True
+        self._watchdog_bad_mtime   = mtime
+        good = self.__dict__.get("_watchdog_last_good")
+        if good:
+            overrides, exclude, default = good
+            self._apply_watchdog_policy({pid: dict(pol) for pid, pol in overrides.items()},
+                                        set(exclude), dict(default))
+        else:
+            self._apply_watchdog_policy({pid: dict(pol) for pid, pol in WATCHDOG_OVERRIDES.items()},
+                                        set(WATCHDOG_DENYLIST), dict(DISCOVERED_DEFAULT))
+
+    def _apply_watchdog_policy(self, overrides, exclude, default):
         # The Configure dialog is the ONE home of the discovered stale threshold. Set
         # after the file on purpose: until 2.11.0 the file's copy was applied last and
         # the setting did nothing once the file existed.
@@ -2426,19 +2799,21 @@ class Plugin(indigo.PluginBase):
 
     def _discover_candidates(self, plugin_devices):
         """Return {pid: policy} for every device-owning comms plugin to watch.
-        A plugin qualifies if it owns >=1 enabled+configured device that maintains
-        lastSuccessfulComm and it is not excluded. Policy = tuned override if known,
-        else the generous discovered default."""
+        A plugin qualifies if it owns >=1 enabled+configured device that has really
+        communicated and it is not excluded. Policy = tuned override if known, else
+        the discovered default."""
         candidates = {}
         for pid, devs in plugin_devices.items():
             if pid in self.watchdog_exclude:
                 continue
-            if not any(d.lastSuccessfulComm is not None for d in devs):
-                continue  # no comm timestamps => virtual/derived, not staleness-checkable
+            # Indigo's "never" is a date in 2000, not None, so the old `is not None`
+            # test let every virtual or derived plugin through (2.16.0).
+            if not any(real_comm(d.lastSuccessfulComm) for d in devs):
+                continue  # no real comm => virtual/derived, not staleness-checkable
             policy = dict(self.watchdog_discovered_default)
             if pid in self.watchdog_overrides:
                 policy.update(self.watchdog_overrides[pid])
-            if not policy.get("enabled", True):
+            if not as_bool(policy.get("enabled", True), True):
                 continue
             candidates[pid] = policy
         return candidates
@@ -2448,7 +2823,9 @@ class Plugin(indigo.PluginBase):
             return
         now = datetime.now()
         self._roll_restart_day(now)
+        self._flush_watchdog_outbox(now)
         if self._watchdog_in_grace(now):
+            self._persist_watchdog_state()
             return
 
         plugin_devices: dict = {}
@@ -2461,7 +2838,16 @@ class Plugin(indigo.PluginBase):
             if pid in (CLAUDEBRIDGE_ID, self.pluginId):   # defensive
                 continue
             try:
-                verdict, reason = self._assess_plugin_health(pid, policy, plugin_devices.get(pid, []), now)
+                devs = plugin_devices.get(pid, [])
+                verdict, reason = self._assess_plugin_health(pid, policy, devs, now)
+                self._review_quiet_latch(pid, devs, now)
+                if verdict == "wedged" and self._quiet_latch_holds(pid, policy, devs, now):
+                    continue
+                if verdict == "wedged" and self.__dict__.get("_watchdog_file_broken"):
+                    if self.debug:
+                        log(f"Watchdog: {self._plugin_label(pid)} {verdict} ({reason}), not "
+                            f"restarted while {WATCHDOG_CONFIG_FILE} cannot be read")
+                    continue
                 if verdict in ("crashed", "wedged"):
                     self._maybe_restart_plugin(pid, policy, verdict, reason, now)
                 elif self.debug:
@@ -2471,18 +2857,124 @@ class Plugin(indigo.PluginBase):
 
         self._persist_watchdog_state()
 
+    # ── the quiet latch (2.16.0) ─────────────────────────────────────────────
+    #
+    # ROOT CAUSE of the Z-Wave Lock loop (04 to 06-Dec-2026): nothing asked whether a
+    # restart for silence had brought any traffic back. Z-Wave Lock's one device is
+    # written only when the lock reports, so it aged past the 60-minute discovered
+    # default; each restart refreshed the comm time with the plugin's own start-up
+    # writes (the lock's clock is set 30 s after every start), the device aged out
+    # again, and it was restarted three times a night and paged as needing attention,
+    # every night, with the count forgotten at midnight.
+    #
+    # Now a "wedged" verdict whose newest comm is no later than the last restart plus
+    # RESTART_WRITES_MIN proves a restart does not help. The plugin is latched: not
+    # restarted for silence again (it is still restarted if it stops running), and one
+    # plain message says so. The latch survives midnight and a restart of this plugin.
+    # It is a limit that expires, not an exemption: it clears the moment one of the
+    # plugin's devices is heard from other than straight after a restart, or with
+    # Reset Watchdog Restart Counters.
+
+    @staticmethod
+    def _newest_comm(devs):
+        comms = [c for c in (real_comm(d.lastSuccessfulComm) for d in devs) if c is not None]
+        return max(comms) if comms else None
+
+    def _review_quiet_latch(self, pid, devs, now):
+        """Clear the latch once traffic comes back without our restart behind it."""
+        rec = self.restart_state.get(pid)
+        if not rec or not rec.get("quiet_latch"):
+            return
+        issued = self._parse_iso(rec.get("last_issued"))
+        newest = self._newest_comm(devs)
+        if newest is None:
+            return
+        if issued is None or newest > issued + timedelta(minutes=RESTART_WRITES_MIN):
+            rec["quiet_latch"] = None
+            log(f"Watchdog: {self._plugin_label(pid)} has been heard from again, so it may "
+                f"be restarted for going quiet again")
+
+    def _quiet_latch_holds(self, pid, policy, devs, now):
+        """True when a 'wedged' plugin must not be restarted, because a restart did not help."""
+        rec = self.restart_state.get(pid)
+        if not rec:
+            return False
+        label = self._plugin_label(pid)
+        if rec.get("quiet_latch"):
+            if self.debug:
+                log(f"Watchdog: {label} is still quiet, and the last restart did not help; "
+                    f"not restarting it for that")
+            return True
+        issued = self._parse_iso(rec.get("last_issued"))
+        newest = self._newest_comm(devs)
+        if issued is None or newest is None:
+            return False
+        # Judge only once the cooldown is over, when a restart would otherwise be
+        # made: a plugin that takes a few minutes to reconnect is not condemned at a
+        # check its cooldown would have skipped anyway.
+        last     = self._parse_iso(rec.get("last_restart"))
+        cooldown = _as_float(policy.get("cooldown_minutes", 30), 30)
+        if last and (now - last).total_seconds() < cooldown * 60:
+            return False
+        if newest > issued + timedelta(minutes=RESTART_WRITES_MIN):
+            return False                  # it spoke after the restart: the restart helped
+        rec["quiet_latch"] = issued.isoformat()
+        log(f"Watchdog: restarting {label} at {issued.strftime('%H:%M')} brought no traffic "
+            f"back (newest comm {newest.strftime('%H:%M:%S')}). Not restarting it for being "
+            f"quiet until one of its devices is heard from; it is still restarted if it "
+            f"stops running.", level="WARNING")
+        told = self._parse_iso(rec.get("quiet_told_at"))
+        if told is None or now - told >= timedelta(days=QUIET_LATCH_TELL_DAYS):
+            rec["quiet_told_at"] = now.isoformat()
+            title, body = watchdog_text("did_not_help", label, now=now, restarted_at=issued)
+            self._watchdog_send(rec, title, body, "0", now)
+        return True
+
+    # ── messages ─────────────────────────────────────────────────────────────
+
+    def _watchdog_send(self, rec, title, body, priority, now):
+        """Send a watchdog Pushover; keep it for a later check if Pushover fails. (2.16.0)"""
+        if self._send_pushover(title, body, priority=priority):
+            return True
+        box = rec.setdefault("unsent", [])
+        box.append({"title": title, "body": body, "priority": str(priority),
+                    "at": now.isoformat()})
+        del box[:-WATCHDOG_OUTBOX_MAX]
+        return False
+
+    def _flush_watchdog_outbox(self, now):
+        """Send the watchdog messages Pushover could not take earlier, oldest first."""
+        for rec in self.restart_state.values():
+            box = rec.get("unsent") if isinstance(rec, dict) else None
+            if not box:
+                continue
+            while box:
+                item = box[0]
+                when = self._parse_iso(item.get("at"))
+                late = (f"Sent late, because Pushover could not be reached at "
+                        f"{when_words(when, now)}." if when else
+                        "Sent late, because Pushover could not be reached earlier.")
+                body = cap_body([str(item.get("body", "")), late])
+                if not self._send_pushover(str(item.get("title", "")), body,
+                                           priority=str(item.get("priority", "0"))):
+                    return                       # still down; try again next check
+                box.pop(0)
+
     def _watchdog_in_grace(self, now):
         """True while the watchdog should not judge anything (start-up or wake).
 
         A grace starts on the first check after this plugin starts, and again
-        whenever the gap since the previous check exceeds WATCHDOG_GAP_MIN — the
-        Mac slept or Indigo was stopped, so every plugin's devices look stale at
+        whenever the gap since the previous check exceeds watchdog_gap_limit —
+        the Mac slept or Indigo was stopped, so every plugin's devices look stale at
         once and some plugins may not be running yet. Logged once when it starts.
+        The limit follows the scan interval (2.16.0): at a fixed 30 minutes the
+        offered 30-minute interval kept the watchdog in grace for ever.
         """
         last = self._watchdog_last_run
         self._watchdog_last_run = now
         gap_min = None if last is None else (now - last).total_seconds() / 60.0
-        if last is None or gap_min > WATCHDOG_GAP_MIN:
+        limit   = watchdog_gap_limit(getattr(self, "scan_interval_sec", 600))
+        if last is None or gap_min > limit:
             self._watchdog_grace_until = now + timedelta(minutes=WATCHDOG_STARTUP_GRACE_MIN)
             why = ("plugin start" if last is None
                    else f"a {gap_min:.0f}-minute gap since the last check (sleep or Indigo stop)")
@@ -2512,7 +3004,7 @@ class Plugin(indigo.PluginBase):
             return "ok", "post-restart grace"
 
         if not wrapper.isRunning():
-            return "crashed", "enabled but not running"
+            return "crashed", Reason("enabled but not running", "has stopped running")
 
         # Transmit-only: these devices cannot report in, so the age of their last
         # comm measures how long since WE last spoke to them, not their health.
@@ -2520,16 +3012,23 @@ class Plugin(indigo.PluginBase):
         stale_raw = policy.get("stale_minutes", self.watchdog_discovered_stale)
         if stale_raw is None:
             return "ok", "transmit-only — staleness is not a health signal"
+        # Guarded (2.16.0): the rules file is cleaned as it loads, but a value that
+        # still is not a number of minutes above 0 must not raise every scan, nor
+        # (at 0 or below) restart a healthy plugin at every cooldown.
+        stale = _as_float(stale_raw, None)
+        if not isinstance(stale, float) or not math.isfinite(stale) or stale <= 0:
+            return "ok", f"no usable stale limit ({stale_raw!r})"
 
-        comms = [d.lastSuccessfulComm for d in devs if d.lastSuccessfulComm is not None]
-        if not comms:
+        newest = self._newest_comm(devs)
+        if newest is None:
             return "ok", "no comm timestamps to assess"
-        newest  = max(comms)
         age_min = (now - newest).total_seconds() / 60.0
-        stale   = float(stale_raw)
         if age_min > stale:
-            return "wedged", (f"newest of {len(devs)} device(s) last comm "
-                              f"{age_min:.0f}m ago (threshold {stale:.0f}m)")
+            n = len(devs)
+            reason = Reason(f"newest of {n} device{'' if n == 1 else 's'} last comm "
+                            f"{age_min:.0f}m ago (threshold {stale:g}m)", "has gone quiet")
+            reason.age_min, reason.stale_min, reason.devices = age_min, stale, n
+            return "wedged", reason
         return "ok", f"newest comm {age_min:.0f}m ago"
 
     def _maybe_restart_plugin(self, pid, policy, verdict, reason, now):
@@ -2562,19 +3061,26 @@ class Plugin(indigo.PluginBase):
                 # send, so a Pushover outage at this moment lost the one alert that
                 # says a plugin is beyond automatic repair, for the rest of the day.
                 # Until delivered it is retried at every check.
-                if dry:
-                    msg = (f"{label} still {verdict} after {count} dry-run restart(s) today "
-                           f"(daily cap {max_per_day}). Live, it would now stop and ask for "
-                           f"attention. {reason}")
-                    log(f"[DRY RUN] {msg}", level="WARNING")
-                    sent = self._send_pushover(f"[DRY RUN] Watchdog: {label} would need attention",
-                                               msg, priority="0")
+                # max_per_day 0 or below means report only, never restart (2.16.0);
+                # it used to say "still wedged after 0 restart(s)".
+                if max_per_day <= 0:
+                    log(f"Watchdog: {label} {verdict} ({reason}); it is set never to be "
+                        f"restarted, so it is only reported", level="ERROR")
+                    title, body = watchdog_text("report_only", label, verdict, reason, now)
+                    sent = self._send_pushover(title, body, priority="1")
+                elif dry:
+                    log(f"[DRY RUN] {label} still {verdict} after {count} dry-run restarts "
+                        f"today (daily cap {max_per_day}). Live, it would now stop and ask for "
+                        f"attention. {reason}", level="WARNING")
+                    title, body = watchdog_text("dry_needs_attention", label, verdict, reason,
+                                                now, count=count, cap=max_per_day)
+                    sent = self._send_pushover(title, body, priority="0")
                 else:
-                    msg = (f"{label} still {verdict} after {count} restart(s) today "
-                           f"(daily cap {max_per_day}). Needs manual attention. {reason}")
-                    log(msg, level="ERROR")
-                    sent = self._send_pushover(f"Watchdog: {label} needs attention",
-                                               msg, priority="1")
+                    log(f"{label} still {verdict} after {count} restarts today (daily cap "
+                        f"{max_per_day}). Needs manual attention. {reason}", level="ERROR")
+                    title, body = watchdog_text("needs_attention", label, verdict, reason,
+                                                now, count=count, cap=max_per_day)
+                    sent = self._send_pushover(title, body, priority="1")
                 if sent:
                     rec[cap_key] = True
                 else:
@@ -2586,9 +3092,9 @@ class Plugin(indigo.PluginBase):
             rec[last_key]  = now.isoformat()
             rec[count_key] = count + 1
             log(f"[DRY RUN] Watchdog WOULD restart {label} — {verdict}: {reason}", level="WARNING")
-            self._send_pushover(f"[DRY RUN] Watchdog: {label}",
-                                f"Would restart ({verdict}): {reason}\n"
-                                f"Dry-run restart #{rec[count_key]} today.", priority="0")
+            title, body = watchdog_text("dry_run", label, verdict, reason, now,
+                                        count=rec[count_key], cap=max_per_day)
+            self._watchdog_send(rec, title, body, "0", now)
             return
 
         log(f"Watchdog restarting {label} — {verdict}: {reason}", level="WARNING")
@@ -2607,16 +3113,21 @@ class Plugin(indigo.PluginBase):
             rec["cap_alerted"]    = False
             log(f"Watchdog: restart of {label} FAILED (attempt #{rec['restarts_today']} "
                 f"today): {e}", level="ERROR")
-            self._send_pushover(f"Watchdog: {label} restart FAILED",
-                                f"{e}\nAttempt #{rec['restarts_today']} today.", priority="1")
+            title, body = watchdog_text("failed", label, verdict, reason, now,
+                                        count=rec["restarts_today"], cap=max_per_day, error=e)
+            self._watchdog_send(rec, title, body, "1", now)
             return
 
         rec["last_restart"]   = now.isoformat()
-        rec["restarts_today"] = rec["restarts_today"] + 1
+        # Only a restart Indigo accepted, unlike last_restart, which a failed attempt
+        # also sets for the cooldown. The quiet latch measures traffic against it.
+        rec["last_issued"]    = now.isoformat()
+        rec["restarts_today"] = _as_int(rec.get("restarts_today", 0), 0) + 1
         rec["cap_alerted"]    = False
         log(f"Watchdog: {label} restart issued (#{rec['restarts_today']} today)")
-        self._send_pushover(f"Watchdog restarted {label}",
-                            f"{verdict}: {reason}\nRestart #{rec['restarts_today']} today.", priority="0")
+        title, body = watchdog_text("restarted", label, verdict, reason, now,
+                                    count=rec["restarts_today"], cap=max_per_day)
+        self._watchdog_send(rec, title, body, "0", now)
 
     # ── watchdog state helpers ────────────────────────────────────────────────
 
@@ -2671,8 +3182,11 @@ class Plugin(indigo.PluginBase):
 
     def _restore_watchdog_state(self):
         try:
-            raw = self.pluginPrefs.get("watchdog_state_json", "{}")
-            self.restart_state = json.loads(raw) or {}
+            raw  = self.pluginPrefs.get("watchdog_state_json", "{}")
+            data = json.loads(raw) or {}
+            if not isinstance(data, dict):
+                raise ValueError("the saved restart state is not a JSON object")
+            self.restart_state = {pid: rec for pid, rec in data.items() if isinstance(rec, dict)}
         except Exception as e:
             log(f"Watchdog: could not restore restart state: {e}", level="WARNING")
             self.restart_state = {}
@@ -2903,26 +3417,36 @@ class Plugin(indigo.PluginBase):
         state = "enabled" if self.watchdog_enabled else "DISABLED"
         log(f"--- Plugin Watchdog ({state}, {mode}, auto-discover) — {len(candidates)} plugin(s) watched ---")
         for pid in sorted(candidates):
-            policy          = candidates[pid]
-            devs            = plugin_devices.get(pid, [])
-            verdict, reason = self._assess_plugin_health(pid, policy, devs, now)
-            src             = "tuned" if pid in self.watchdog_overrides else "auto"
-            rec             = self.restart_state.get(pid, {})
-            extra           = ""
-            if rec.get("last_restart"):
-                extra = f" | last restart {rec['last_restart']}, {rec.get('restarts_today', 0)} today"
-            lvl = "WARNING" if verdict in ("crashed", "wedged") else "INFO"
-            _sm = policy.get('stale_minutes')
-            _sm = "transmit-only" if _sm is None else f"{_sm}m"
-            log(f"  {self._plugin_label(pid)}: {verdict} [{src} {_sm}] "
-                f"({reason}){extra}", level=lvl)
+            # Each plugin in its own try (2.16.0): one bad entry used to end the list.
+            try:
+                policy          = candidates[pid]
+                devs            = plugin_devices.get(pid, [])
+                verdict, reason = self._assess_plugin_health(pid, policy, devs, now)
+                src             = "tuned" if pid in self.watchdog_overrides else "auto"
+                rec             = self.restart_state.get(pid, {})
+                extra           = ""
+                if rec.get("last_restart"):
+                    extra = f" | last restart {rec['last_restart']}, {rec.get('restarts_today', 0)} today"
+                if rec.get("quiet_latch"):
+                    extra += (" | not restarted for being quiet: the restart at "
+                              f"{rec['quiet_latch']} brought no traffic back")
+                lvl = "WARNING" if verdict in ("crashed", "wedged") else "INFO"
+                _sm = policy.get('stale_minutes')
+                _sm = "transmit-only" if _sm is None else f"{_sm}m"
+                log(f"  {self._plugin_label(pid)}: {verdict} [{src} {_sm}] "
+                    f"({reason}){extra}", level=lvl)
+            except Exception as e:
+                log(f"  {pid}: could not be assessed ({e})", level="ERROR")
+        if self.__dict__.get("_watchdog_file_broken"):
+            log(f"--- {WATCHDOG_CONFIG_FILE} cannot be read: the last good rules apply and "
+                f"no plugin is restarted for being quiet ---", level="WARNING")
         log(f"--- {len(self.watchdog_exclude)} excluded | config: {WATCHDOG_CONFIG_FILE} ---")
         return True
 
     def menuResetRestartCounters(self, valuesDict=None, typeId=None):
         self.restart_state = {}
         self._persist_watchdog_state()
-        log("Watchdog: restart counters and cooldowns cleared.")
+        log("Watchdog: restart counters, cooldowns and quiet latches cleared.")
         return True
 
     def menuToggleDryRun(self, valuesDict=None, typeId=None):

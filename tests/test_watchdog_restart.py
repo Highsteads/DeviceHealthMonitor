@@ -139,7 +139,7 @@ def test_a_failing_restart_does_not_page_at_every_scan(indigo_mod, plugin, pusho
     for i in range(12):                                  # two hours of 10-minute scans
         live_check(plugin, T0 + timedelta(minutes=10 * i))
     titles = [p["msgTitle"] for _, p in pushover.sent]
-    assert len([t for t in titles if "FAILED" in t]) == POLICY["max_per_day"]
+    assert len([t for t in titles if "could not be restarted" in t]) == POLICY["max_per_day"]
     assert len([t for t in titles if "needs attention" in t]) == 1
 
 
@@ -166,7 +166,8 @@ def test_dry_run_attention_alert_is_also_retried(indigo_mod, plugin, pushover):
     live_check(plugin, T0 + timedelta(minutes=80))
     pushover.raises = False
     live_check(plugin, T0 + timedelta(minutes=90))
-    assert any("would need attention" in p["msgTitle"] for _, p in pushover.sent)
+    live_check(plugin, T0 + timedelta(minutes=100))      # delivered: no repeat (2.16.0)
+    assert len([p for _, p in pushover.sent if "would need attention" in p["msgTitle"]]) == 1
 
 
 # --------------------------------------------------------------------------

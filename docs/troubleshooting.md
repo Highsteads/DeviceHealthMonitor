@@ -39,7 +39,7 @@ Check **Mains device quiet time** in the settings is not 0. With it at 0, the pl
 
 ## The watchdog says it would restart a plugin
 
-The message starts **[DRY RUN]**. The watchdog is in its trial mode and has not restarted anything.
+The Pushover message says the plugin **would have been restarted**, and the Event Log line starts **[DRY RUN]**. The watchdog is in its trial mode and has not restarted anything.
 
 The watchdog sends these no more often than it would restart the plugin for real, so you see one when a real restart would happen, not at every check.
 
@@ -49,6 +49,10 @@ The watchdog sends these no more often than it would restart the plugin for real
 ## A plugin "needs attention"
 
 The watchdog has restarted the plugin as many times as it is allowed today, and it is still failing, so it has stopped trying. Something is wrong that a restart does not fix — have a look at that plugin's own lines in the Event Log. Once it is sorted out, choose **Reset Watchdog Restart Counters** so the watchdog can restart it again if it needs to.
+
+## Restarting a plugin did not help
+
+The watchdog restarted a plugin because none of its devices had been heard from, and none has been heard from since. It will not restart that plugin for being quiet again until one of its devices speaks, though it still restarts it if it crashes. Most often the plugin is fine and its devices simply have nothing to report. Give it a longer time limit, or `null` for never, in `watchdog_plugins.json`. The [plugin watchdog](watchdog.md#when-a-restart-did-not-help) page explains more.
 
 ## The log says an entry in the quiet devices file was skipped
 

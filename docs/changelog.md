@@ -5,6 +5,18 @@ nav_order: 10
 
 # Version history
 
+## 2.16.0 — 7 December 2026
+
+- **A restart that brings nothing back is not repeated.** A plugin whose devices only report when something happens, such as a door lock, can look wedged after an hour of quiet. The watchdog restarted it, the plugin's own start-up made its device look fresh for a moment, and an hour later it was restarted again, three times a night and then a "needs attention" message, every night. Now, if nothing has been heard from the plugin's devices since a restart apart from what the plugin writes as it starts, the watchdog stops restarting it for being quiet and sends one message, **Restarting Z-Wave Lock did not help**, saying so and how to mark it as quiet by design. It still restarts the plugin if it stops running, and the moment one of its devices is heard from again it is watched as before.
+- **Watchdog messages are in plain English.** They used to read like "wedged: newest of 1 device(s) last comm 70m ago (threshold 60m)". They now say what happened and why in sentences, for example **Z-Wave Lock was restarted** with "its one device had not been heard from for over an hour, and it is allowed an hour of quiet". The shorthand is still in the Event Log.
+- **The watchdog works with the 30-minute scan interval.** At **Every 30 minutes** it took every check for a gap after the Mac had slept, so it never judged a plugin at all. The gap it looks for now follows the scan interval.
+- **A mistake in `watchdog_plugins.json` no longer brings back restarts the file was stopping.** If the file cannot be read, the rules it last read stay in force, no plugin is restarted for being quiet until it reads again, and a plugin that stops running is still restarted. The Event Log says so once, not every ten minutes.
+- **A value in `watchdog_plugins.json` that is not a number is caught.** A `stale_minutes` of "an hour", 0 or less is left out, with one warning, and the built-in limit applies. `"never"` means the same as `null`, `"false"` for `enabled` now switches watching off, and a `max_per_day` of 0 means report it but never restart it.
+- **A watchdog message that Pushover could not take is sent later**, with a line saying it is late. Only the "needs attention" message used to be tried again.
+- **A device held back by the presence gate is no longer announced as recovered.** Each time the car went out, a car battery monitor already reported offline was written up as recovered and reported again on the way home. A presence device that has not been updated for three hours no longer holds an alert back.
+- **A Zigbee device with no last-seen time is named in the Event Log.** With Zigbee2MQTT's own last-seen setting off, no Zigbee device could ever be reported for going quiet, and nothing said so. The warning names the setting to turn on.
+- **A fault in the device check no longer switches off the watchdog** for as long as it lasts. The two now run separately.
+
 ## 2.15.2 — 30 November 2026
 
 Housekeeping only: nothing changes in how the plugin works. The long version history at the top of plugin.py now lives only in the changelog.

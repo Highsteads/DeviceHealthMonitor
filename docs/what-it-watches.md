@@ -30,6 +30,8 @@ A Zigbee device is reported when either of these is true:
 
 **A battery device is reported without being asked**, because a sleeping sensor cannot answer, so asking proves nothing. The plugin treats a device as battery-powered if it has ever reported a battery level, or if Zigbee2MQTT says it runs on a battery.
 
+If Zigbee2MQTT gives a device no last-seen time, the plugin cannot tell how long it has been silent, so it reports it only when Zigbee2MQTT marks it offline. It writes one warning to the Event Log naming such devices, and asks you to turn on **Last seen** in Zigbee2MQTT's settings (Advanced, Last seen, ISO 8601).
+
 If the plugin holds back an offline verdict on a device four or more times in one day, it writes one warning to the Event Log that day starting **[FLAPPING]**, naming the device. It does not send it to your phone. A device that keeps being called offline has a radio link worth a look.
 
 ## Shelly
