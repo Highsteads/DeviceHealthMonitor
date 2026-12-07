@@ -75,7 +75,7 @@ A left-out device is never checked, so it can never be reported. That includes t
 
 There are two ways to add devices to the list:
 
-- Choose **Plugins → Device Health Monitor → Add All Offline Devices to Exclusions**. Everything currently on the list of outstanding alerts is added and its alert cleared.
+- Choose **Plugins → Device Health Monitor → Add All Offline Devices to Exclusions**. Everything currently on the list of outstanding alerts is added and its alert cleared. Only the list of names changes: anything else you have written in the file stays, and the file as it was is kept beside it as `exclusions.json.bak`.
 - Or edit `exclusions.json` yourself. It lists device names:
 
 ```json
@@ -87,10 +87,10 @@ There are two ways to add devices to the list:
 }
 ```
 
-Names are matched with capitals not mattering. The list goes by name, so if you rename a device it is no longer left out. The file only exists once something has been added, by the menu item or by you.
+Names are matched with capitals not mattering. The list goes by name, so if you rename a device it is no longer left out. A name that matches no device is named once in the Event Log, because it would quietly leave out a new device given that name: take it out if the device has gone. The file only exists once something has been added, by the menu item or by you.
 
 ## Checking what is in force
 
-**Plugins → Device Health Monitor → Show Quiet Devices** lists every quiet device and away tolerance with the time it is allowed, and names any entry whose ID no longer belongs to a device. **Show Exclusions** lists the left-out names.
+**Plugins → Device Health Monitor → Show Quiet Devices** lists every quiet device and away tolerance with the time it is allowed, and names any entry whose ID no longer belongs to a device. **Show Exclusions** lists the left-out names, and marks any that match no device.
 
-If an entry in `quiet_devices.json` cannot be understood — a word where a number should be, or no ID or name — the Event Log says which entry was skipped, and the others still work. If the whole file cannot be read, the Event Log says so, and every device is judged on the normal limits until it is put right.
+If an entry in `quiet_devices.json` cannot be understood — a word where a number should be, or no ID or name — the Event Log says which entry was skipped, and the others still work. An entry for an ID no device has is named too. Each is said once, and again only if the file changes. If the whole file cannot be read, the Event Log says so, and every device is judged on the normal limits until it is put right.

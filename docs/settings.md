@@ -5,7 +5,7 @@ nav_order: 7
 
 # Settings
 
-Open these with **Plugins → Device Health Monitor → Configure**. A change takes effect as soon as you click **Save**, apart from **Scan interval**, which takes effect after the check already waiting has run.
+Open these with **Plugins → Device Health Monitor → Configure**. A change takes effect as soon as you click **Save**, apart from **Scan interval**, which takes effect after the check already waiting has run. A figure the plugin cannot use, such as a word, or 0 where 0 has no meaning, is refused with the reason under the field. Leaving a field blank gives it the figure it starts at.
 
 ## How often to check
 
@@ -53,7 +53,7 @@ Open these with **Plugins → Device Health Monitor → Configure**. A change ta
 |---|---|
 | **Enable plugin watchdog** | Switches the [plugin watchdog](watchdog.md) on or off. It starts ticked. |
 | **Dry-run (log/alert only, no real restarts)** | Ticked, the watchdog only tells you what it would restart. Unticked, it restarts plugins for real. It starts ticked. Leave it ticked until you have seen a few of its messages and agree with them. **Toggle Watchdog Dry-Run Mode** in the plugin menu does the same thing. |
-| **Auto-discovered default stale threshold (minutes)** | How long a plugin with no limit of its own may go without hearing from any of its devices before the watchdog treats it as wedged. It starts at 60. A change takes effect at the next check. |
+| **Auto-discovered default stale threshold (minutes)** | How long a plugin with no limit of its own may go without hearing from any of its devices before the watchdog treats it as wedged. It starts at 60, and cannot be under 5. A plugin that is often quiet for longer has this stretched to fit it, as the [plugin watchdog](watchdog.md#a-plugin-that-is-quiet-for-long-spells) page explains. A change takes effect at the next check. |
 
 ## Debug logging
 

@@ -1,8 +1,9 @@
 #! /usr/bin/env python
 # -*- coding: utf-8 -*-
 # Filename:    test_watchdog_quiet_latch.py
-# Description: 2.16.0. A restart for silence that brings no traffic back is not
-#              repeated. Z-Wave Lock (one device, written only when the lock reports)
+# Description: 2.16.0, redesigned in 2.17.0's review (DHM3). Restarts for silence
+#              that bring no traffic back stop once a full daily cap of them has
+#              failed, and only then. Z-Wave Lock (one device, written only when the lock reports)
 #              was restarted three times a night and paged as needing attention on
 #              04, 05 and 06-Dec-2026, because each restart's own start-up write made
 #              the device look fresh and nothing asked whether the restart had helped.
@@ -89,32 +90,80 @@ def titles(pushover):
     return [p["msgTitle"] for _, p in pushover.sent]
 
 
-def test_two_quiet_days_cost_one_restart_and_one_message(house):
-    """Fails on 2.15.2: six restarts and two 'needs attention' pages over two days."""
-    plugin, clock, _, watched, pushover = house
+def restart_days(watched_times):
+    return sorted({t.date() for t in watched_times})
+
+
+class TimedStartWriter(StartWritingPlugin):
+    """The same plugin, keeping the time of each restart."""
+    def __init__(self, dev, clock):
+        super().__init__(dev, clock)
+        self.times = []
+
+    def restart(self, waitUntilDone=True):
+        self.times.append(self.clock.now)
+        super().restart(waitUntilDone)
+
+
+@pytest.fixture
+def timed(house, indigo_mod):
+    plugin, clock, dev, _, pushover = house
+    watched = TimedStartWriter(dev, clock)
+    indigo_mod.server.plugins[PID] = watched
+    return plugin, clock, dev, watched, pushover
+
+
+def test_two_quiet_days_cost_the_cap_then_one_restart_a_day(timed):
+    """Fails on 2.15.2: three restarts and a 'needs attention' page every day.
+    DHM3: the first day is 2.15.2's, restarts at each cooldown up to the cap, with
+    one 'did not help' at the cap in place of 'needs attention'. After that the
+    latch lapses at each midnight for one restart, logged only."""
+    plugin, clock, _, watched, pushover = timed
     walk(plugin, clock, T0, T0 + timedelta(days=2))
-    assert watched.restarts == 1
+    first_day = [t for t in watched.times if t.date() == T0.date()]
+    assert len(first_day) == 3, "the cap on the first day, as 2.15.2"
+    later = [t for t in watched.times if t.date() > T0.date()]
+    assert [t.strftime("%H:%M") for t in later] == ["00:00", "00:00"]
     t = titles(pushover)
+    assert t.count(f"{LABEL} was restarted") == 3
     assert t.count(f"Restarting {LABEL} did not help") == 1
     assert not [x for x in t if "needs attention" in x]
-    assert plugin.restart_state[PID]["quiet_latch"], "the latch outlives midnight"
+    sent = [p for _, p in pushover.sent if "did not help" in p["msgTitle"]][0]
+    assert sent["msgPriority"] == "1", "it stands where 2.15.2's priority page stood"
+    assert plugin.restart_state[PID]["quiet_latch"], "latched again after the day's restart"
 
 
-def test_a_device_heard_from_again_rearms_the_check(house):
-    """Traffic without our restart behind it clears the latch, so a real wedge later
-    is still restarted. The advice is not repeated inside a week."""
-    plugin, clock, dev, watched, pushover = house
-    report_at = T0 + timedelta(hours=20)
+def test_one_restart_that_brings_nothing_does_not_latch(timed):
+    """Fails on 2.17.0, which latched after ONE unhelpful restart for most of a
+    day. 2.15.2 retried at each cooldown up to the cap, and so does DHM3."""
+    plugin, clock, _, watched, pushover = timed
+    walk(plugin, clock, T0, T0 + timedelta(hours=2, minutes=30))
+    assert len(watched.times) == 2
+    assert not plugin.restart_state[PID].get("quiet_latch")
+    assert not [x for x in titles(pushover) if "did not help" in x]
 
-    def lock_reports(t):
-        if t == report_at:
-            dev.lastSuccessfulComm = t - timedelta(minutes=1)
 
-    walk(plugin, clock, T0, T0 + timedelta(days=2), on_tick=lock_reports)
-    assert watched.restarts == 2, "one restart before the report and one after it"
-    assert titles(pushover).count(f"Restarting {LABEL} did not help") == 1
-    lines = [m for m, _ in plugin_mod_lines(plugin)]
-    assert any("has been heard from again" in m for m in lines)
+def test_a_device_heard_from_again_rearms_the_check_and_the_message(timed, indigo_mod):
+    """Fails on 2.17.0: after one 'did not help', every silence restart in the next
+    week went only to the log, and the latch's message hold was never cleared, so a
+    later death was not told. DHM3 clears both the moment a device is heard from."""
+    plugin, clock, dev, watched, pushover = timed
+    walk(plugin, clock, T0, T0 + timedelta(hours=8))
+    rec = plugin.restart_state[PID]
+    assert rec["quiet_latch"] and rec["quiet_told_at"]
+    clock.now = T0 + timedelta(hours=8, minutes=5)
+    dev.lastSuccessfulComm = clock.now                 # the lock reports by itself
+    walk(plugin, clock, T0 + timedelta(hours=8, minutes=10), T0 + timedelta(hours=8, minutes=10))
+    for key in ("quiet_latch", "quiet_told_at", "quiet_run", "quiet_trial"):
+        assert not rec.get(key), key
+    assert any("has been heard from again" in m for m, _ in indigo_mod.server.lines)
+    n_before = len(pushover.sent)
+    # Now it dies for real. Its first restart is sent at once, as in 2.15.2, and the
+    # next cap of restarts ends in a 'did not help' sent again.
+    walk(plugin, clock, T0 + timedelta(hours=8, minutes=20), T0 + timedelta(hours=40))
+    after = [p["msgTitle"] for _, p in pushover.sent[n_before:]]
+    assert after[0] == f"{LABEL} was restarted", after
+    assert after.count(f"Restarting {LABEL} did not help") == 1
 
 
 def plugin_mod_lines(plugin):
@@ -122,13 +171,32 @@ def plugin_mod_lines(plugin):
     return indigo.server.lines
 
 
-def test_a_crash_is_still_restarted_while_latched(house):
-    plugin, clock, _, watched, _ = house
-    walk(plugin, clock, T0, T0 + timedelta(hours=4))
-    assert watched.restarts == 1 and plugin.restart_state[PID]["quiet_latch"]
+def test_a_crash_is_still_restarted_while_latched(timed):
+    plugin, clock, _, watched, _ = timed
+    walk(plugin, clock, T0, T0 + timedelta(hours=10, minutes=20))   # latched again after the day's one
+    assert len(watched.times) == 4 and plugin.restart_state[PID]["quiet_latch"]
     watched.running = False
-    walk(plugin, clock, T0 + timedelta(hours=4, minutes=10), T0 + timedelta(hours=4, minutes=20))
-    assert watched.restarts == 2, "the latch is about silence, never about a crash"
+    walk(plugin, clock, T0 + timedelta(hours=10, minutes=30), T0 + timedelta(hours=10, minutes=50))
+    assert len(watched.times) == 5, "the latch is about silence, never about a crash"
+    rec = plugin.restart_state[PID]
+    assert not rec.get("quiet_latch") and rec.get("quiet_run") == 0, \
+        "a crash restart starts afresh and never counts towards the latch"
+
+
+def test_a_restart_after_a_crash_never_counts_towards_the_latch(timed):
+    """A plugin that crashed and then sits running but silent is restarted for the
+    silence at the next cooldown, as in 2.15.2: the crash restart is not counted."""
+    plugin, clock, dev, watched, pushover = timed
+    dev.lastSuccessfulComm = T0
+    watched.running = False
+    walk(plugin, clock, T0, T0 + timedelta(minutes=40))
+    assert len(watched.times) == 1
+    assert plugin.restart_state[PID]["quiet_run"] == 0
+    walk(plugin, clock, T0 + timedelta(minutes=50), T0 + timedelta(hours=4))
+    assert len(watched.times) == 3, "silence restarts at each cooldown, two then the cap"
+    assert not plugin.restart_state[PID].get("quiet_latch"), \
+        "two restarts for silence are not the cap's worth"
+    assert any("needs attention" in t for t in titles(pushover)), "2.15.2's page at the cap"
 
 
 def test_a_restart_that_brings_traffic_back_does_not_latch(plugin_mod, indigo_mod, plugin,
@@ -153,32 +221,35 @@ def test_a_restart_that_brings_traffic_back_does_not_latch(plugin_mod, indigo_mo
     assert watched.restarts >= 2
 
 
-def test_the_latch_survives_a_restart_of_this_plugin(house, plugin_mod, prefs):
-    plugin, clock, _, watched, pushover = house
-    walk(plugin, clock, T0, T0 + timedelta(hours=4))
-    assert plugin.restart_state[PID]["quiet_latch"]
-    fresh = plugin_mod.Plugin(plugin.pluginId, "Device Health Monitor", "2.16.0", prefs)
+def test_the_latch_survives_a_restart_of_this_plugin(timed, plugin_mod, prefs):
+    plugin, clock, _, watched, pushover = timed
+    walk(plugin, clock, T0, T0 + timedelta(hours=5))
+    assert plugin.restart_state[PID]["quiet_latch"] and len(watched.times) == 3
+    fresh = plugin_mod.Plugin(plugin.pluginId, "Device Health Monitor", "2.17.0", prefs)
     fresh.watchdog_dry_run = False
-    walk(fresh, clock, T0 + timedelta(hours=5), T0 + timedelta(hours=12))
-    assert watched.restarts == 1
+    walk(fresh, clock, T0 + timedelta(hours=5, minutes=30), T0 + timedelta(hours=8, minutes=50))
+    assert len(watched.times) == 3, "no silence restart before midnight"
 
 
-def test_reset_restart_counters_clears_the_latch(house):
-    plugin, clock, _, watched, _ = house
-    walk(plugin, clock, T0, T0 + timedelta(hours=4))
+def test_reset_restart_counters_clears_the_latch(timed):
+    plugin, clock, _, watched, _ = timed
+    walk(plugin, clock, T0, T0 + timedelta(hours=5))
+    assert plugin.restart_state[PID]["quiet_latch"]
     plugin.menuResetRestartCounters()
-    walk(plugin, clock, T0 + timedelta(hours=4, minutes=10), T0 + timedelta(hours=5, minutes=30))
-    assert watched.restarts == 2
+    walk(plugin, clock, T0 + timedelta(hours=5, minutes=10), T0 + timedelta(hours=5, minutes=30))
+    assert len(watched.times) == 4
+    assert not plugin.restart_state[PID].get("quiet_spells"), \
+        "without the restart record, the restart's own writes are not the plugin speaking"
 
 
-def test_the_did_not_help_message_is_kept_if_pushover_is_down(house):
-    plugin, clock, _, _, pushover = house
-    walk(plugin, clock, T0, T0 + timedelta(hours=1, minutes=50))
+def test_the_did_not_help_message_is_kept_if_pushover_is_down(timed):
+    plugin, clock, _, _, pushover = timed
+    walk(plugin, clock, T0, T0 + timedelta(hours=4))
     pushover.raises = True
-    walk(plugin, clock, T0 + timedelta(hours=2), T0 + timedelta(hours=3))
+    walk(plugin, clock, T0 + timedelta(hours=4, minutes=10), T0 + timedelta(hours=5))
     assert plugin.restart_state[PID].get("unsent")
     pushover.raises = False
-    walk(plugin, clock, T0 + timedelta(hours=3, minutes=10), T0 + timedelta(hours=3, minutes=20))
+    walk(plugin, clock, T0 + timedelta(hours=5, minutes=10), T0 + timedelta(hours=5, minutes=20))
     sent = [p for _, p in pushover.sent if p["msgTitle"] == f"Restarting {LABEL} did not help"]
     assert len(sent) == 1 and "Sent late" in sent[0]["msgBody"]
     assert not plugin.restart_state[PID].get("unsent")
@@ -188,11 +259,34 @@ def test_the_did_not_help_message_is_kept_if_pushover_is_down(house):
 # F46: the "no comm timestamps" filter now sees Indigo's sentinel date
 # --------------------------------------------------------------------------
 
-def test_a_plugin_whose_devices_never_communicated_is_not_watched(plugin_mod, plugin):
+def test_a_plugin_whose_devices_never_communicated_is_watched_for_crashes_only(
+        plugin_mod, indigo_mod, plugin):
+    """2.16.0 dropped such a plugin altogether, crash-watching included (2.17.0)."""
     never = FakeDevice(1, "Probe", PID)
     never.lastSuccessfulComm = datetime(2000, 1, 1)
     plugin._load_watchdog_config()
-    assert plugin._discover_candidates({PID: [never]}) == {}
+    assert PID in plugin._discover_candidates({PID: [never]})
+    no_time = FakeDevice(2, "Virtual", "com.example.virtual")
+    assert plugin._discover_candidates({"com.example.virtual": [no_time]}) == {}
+
+    class Running:
+        pluginDisplayName = LABEL
+        running = True
+
+        def isInstalled(self):
+            return True
+
+        def isEnabled(self):
+            return True
+
+        def isRunning(self):
+            return self.running
+
+    w = Running()
+    indigo_mod.server.plugins[PID] = w
+    assert plugin._assess_plugin_health(PID, {"stale_minutes": 60}, [never], T0)[0] == "ok"
+    w.running = False
+    assert plugin._assess_plugin_health(PID, {"stale_minutes": 60}, [never], T0)[0] == "crashed"
 
 
 def test_a_sentinel_comm_does_not_count_as_the_newest(plugin_mod, indigo_mod, plugin):

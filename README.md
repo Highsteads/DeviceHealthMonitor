@@ -2,7 +2,7 @@
 
 **Tells your phone when a device in Indigo stops answering, and restarts a plugin that has stopped working.**
 
-**Version:** 2.16.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later and the Pushover plugin
+**Version:** 2.17.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later and the Pushover plugin
 
 **[Read the full guide](https://highsteads.github.io/DeviceHealthMonitor/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -49,7 +49,9 @@ The [full guide](https://highsteads.github.io/DeviceHealthMonitor/) goes through
 
 ## What's new
 
-**v2.16.0** — The plugin watchdog no longer restarts a quiet plugin night after night: if a restart brings nothing back, it stops restarting it for being quiet, says so once, and starts again the moment the plugin's devices are heard from. Its messages are in plain English, it works with the 30-minute scan interval, and a mistake in its rules file no longer brings back restarts the file was stopping. A device held back while someone is out is no longer announced as recovered.
+**v2.17.0** — Includes 2.16.0, which was not released by itself. A quiet plugin is restarted up to its daily limit as before, and once a whole day's restarts have brought nothing back it gets one restart a day and one message a week, until one of its devices is heard from. A plugin whose devices are quiet for long spells has its limit stretched to fit them, for as long as the spells last. Devices of a plugin that has stopped are not reported while the watchdog is looking after it, Add Offline Devices to Exclusions keeps your notes in the file, the Configure dialog refuses a setting the plugin cannot use, and a Pushover outage is logged once.
+
+**v2.16.0** — The plugin watchdog no longer restarts a quiet plugin night after night: if a restart brings nothing back, it stops restarting it for being quiet and says so once. Its messages are in plain English, it works with the 30-minute scan interval, and a mistake in its rules file no longer brings back restarts the file was stopping. A device held back while someone is out is no longer announced as recovered.
 
 **v2.15.2** — Housekeeping only: nothing changes in how the plugin works. The long version history at the top of plugin.py now lives only in the changelog.
 

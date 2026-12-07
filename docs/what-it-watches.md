@@ -9,6 +9,8 @@ The plugin checks enabled devices that belong to the plugins below. Everything e
 
 A disabled device is never checked. The Event Log says when a watched device is disabled and when it is enabled again, and each time the plugin starts it lists the watched devices that are disabled. A device that was reported offline and is then disabled has its report cleared, so it is reported again if it is enabled while still offline.
 
+The devices of a plugin in this list that has stopped running are not checked either, because what they show was frozen when it stopped, but only when the plugin watchdog is looking after that plugin, so you hear about the plugin itself, and only once two checks in a row have found it stopped. The Event Log says once which plugin it is and how many of its devices are not being checked, again each day while it lasts, and once more when the plugin is running again. A plugin the watchdog leaves alone, such as Indigo's own Z-Wave, or one you have switched off, keeps its devices checked, so a sensor that has gone quiet is still reported.
+
 | Your devices | Through | How the plugin judges them |
 |---|---|---|
 | **Zigbee** lights, plugs and sensors | Zigbee2MQTT Bridge | How long since the device last spoke, and whether Zigbee2MQTT has marked it offline. A mains device is asked directly before it is reported. |
@@ -26,7 +28,7 @@ A Zigbee device is reported when either of these is true:
 - **It has said nothing for longer than Z2M device stale threshold**, 12 hours to start with. The plugin goes by the time the device itself last spoke, as Zigbee2MQTT Bridge records it.
 - **Zigbee2MQTT has marked it offline, and it has also been silent for longer than Grace before trusting an offline flag**, 30 minutes to start with. Zigbee2MQTT can mark a mains device offline when a single check of its own goes unanswered, so on a device with a weak radio link the mark comes and goes. The grace stops each of those reaching your phone.
 
-**A mains-powered device is then asked directly** before anything reaches your phone. The plugin sends it a status request, the same as Indigo's **Send Status Request** button, and a device that is there answers within seconds. Only a device that ignores the request on two checks in a row is reported. A lamp nobody has touched for an hour is quiet because nothing has asked it anything, not because it has gone, and this is what tells the two apart.
+**A mains-powered device is then asked directly** before anything reaches your phone. The plugin sends it a status request, the same as Indigo's **Send Status Request** button, and a device that is there answers within seconds. Only a device that ignores the request on two checks in a row is reported. After that it is not asked again until it is heard from. A lamp nobody has touched for an hour is quiet because nothing has asked it anything, not because it has gone, and this is what tells the two apart.
 
 **A battery device is reported without being asked**, because a sleeping sensor cannot answer, so asking proves nothing. The plugin treats a device as battery-powered if it has ever reported a battery level, or if Zigbee2MQTT says it runs on a battery.
 

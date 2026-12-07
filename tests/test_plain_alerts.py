@@ -73,7 +73,7 @@ def test_a_length_of_time_in_words(plugin_mod, hours, want):
 
 
 @pytest.mark.parametrize("hour, minute, want", [
-    (16, 0, "4pm"), (11, 41, "11:41am"), (0, 5, "12:05am"), (12, 0, "12pm"), (9, 9, "9:09am"),
+    (16, 0, "4pm"), (11, 41, "11:41am"), (0, 5, "12:05am"), (12, 0, "midday"), (0, 0, "midnight"), (12, 30, "12:30pm"), (9, 9, "9:09am"),
 ])
 def test_a_time_of_day_as_a_person_says_it(plugin_mod, hour, minute, want):
     assert plugin_mod.clock_words(datetime(2026, 11, 7, hour, minute)) == want
@@ -476,7 +476,8 @@ def test_the_reminder_age_setting_is_guarded(plugin, raw, want):
 
 def test_an_endless_reminder_age_is_said_in_the_log(plugin_mod, plugin):
     plugin._apply_prefs({"reminderMinAgeHours": "inf"})
-    assert any("reminderMinAgeHours" in m for m in plugin_mod.indigo.server.messages_at(30))
+    assert any("Only remind after this many hours must be a number" in m
+               for m in plugin_mod.indigo.server.messages_at(30))
 
 
 def test_a_mains_zwave_node_has_no_last_heard(plugin_mod, plugin, pushover):

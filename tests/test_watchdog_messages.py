@@ -172,7 +172,7 @@ def test_an_undelivered_watchdog_message_is_sent_at_a_later_check(
     assert kind in props["msgTitle"]
     assert "Sent late, because Pushover could not be reached at 2:34am today." in props["msgBody"]
     assert_plain(props["msgBody"])
-    assert not fresh.restart_state[PID]["unsent"]
+    assert not fresh.restart_state[PID].get("unsent")
     fresh._flush_watchdog_outbox(NOW + timedelta(minutes=20))
     assert len(pushover.sent) == 1, "sent once, not at every check"
 

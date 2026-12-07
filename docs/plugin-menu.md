@@ -13,7 +13,7 @@ These are under **Plugins → Device Health Monitor**. Each one writes its answe
 |---|---|
 | **Scan Devices Now** | Checks every device straight away instead of waiting for the next check, and sends a message for anything newly found offline. |
 | **Show Offline/Stale Devices** | Lists every device you have been told about that has not yet recovered, with how long it has been offline and since when. A device deleted since is named as deleted. |
-| **Add All Offline Devices to Exclusions** | Adds every device on that list to the left-out list, `exclusions.json`, and clears its alert, so it is not checked again. The [Quiet, away and left-out devices](quiet-and-excluded.md) page explains why an away tolerance is often the better choice. |
+| **Add All Offline Devices to Exclusions** | Adds every device on that list to the left-out list, `exclusions.json`, and clears its alert, so it is not checked again. If the file cannot be saved, nothing changes and the Event Log says why. The [Quiet, away and left-out devices](quiet-and-excluded.md) page explains why an away tolerance is often the better choice. |
 | **Show Exclusions** | Lists the names on the left-out list and where the file is. |
 | **Show Quiet Devices** | Re-reads `quiet_devices.json` and lists each quiet device with the silence it is allowed, and each away tolerance with how long the device may be away. It names any entry whose ID no longer belongs to a device. |
 | **Clear Alert State (Reset All)** | Forgets every outstanding alert. Any device still offline is found again at the next check and you are told about it afresh. |

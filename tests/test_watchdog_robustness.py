@@ -143,7 +143,11 @@ def live_shaped_rules():
 
 def test_a_broken_file_keeps_the_last_good_rules(plugin_mod, indigo_mod, plugin, pushover,
                                                  monkeypatch):
-    """Fails on 2.15.2: the file's excludes and transmit-only overrides were dropped."""
+    """Fails on 2.15.2: the file's excludes and transmit-only overrides were dropped.
+
+    2.17.0: with the last good rules in force they apply in full, restarts for
+    silence included; holding those would leave a wedged plugin down for as long as
+    a stray comma stayed in the file."""
     clock = FrozenClock(plugin_mod, monkeypatch, T0)
     write_rules(plugin_mod, live_shaped_rules())
     plugin._load_watchdog_config()
@@ -158,7 +162,31 @@ def test_a_broken_file_keeps_the_last_good_rules(plugin_mod, indigo_mod, plugin,
         clock.now = T0 + timedelta(minutes=11 * i)
         plugin._run_plugin_watchdog()
     assert garage.restarts == 0
-    assert quiet.restarts == 0, "no restart for silence while the file cannot be read"
+    assert quiet.restarts == 1, "the last good rules apply, silence restarts included"
+    lines = [m for m, _ in indigo_mod.server.lines if "cannot read" in m]
+    assert lines and "no plugin is restarted for being quiet" not in lines[-1]
+
+
+def test_a_file_broken_from_the_start_holds_silence_restarts(plugin_mod, indigo_mod, plugin,
+                                                              pushover, monkeypatch):
+    """No rules read since start: the built-ins lack the file's excludes, so a quiet
+    plugin is not restarted until the file reads; a crash still is."""
+    clock = FrozenClock(plugin_mod, monkeypatch, T0)
+    plugin._watchdog_last_good = None
+    write_rules(plugin_mod, '{"schema": 3, "overrides": {,}')
+    plugin._load_watchdog_config()
+    quiet = add_plugin(indigo_mod, PID, 2, T0 - timedelta(hours=9))
+    plugin.watchdog_dry_run = False
+    for i in range(4):
+        clock.now = T0 + timedelta(minutes=11 * i)
+        plugin._run_plugin_watchdog()
+    assert quiet.restarts == 0, "no restart for silence with only the built-in rules"
+    write_rules(plugin_mod, live_shaped_rules())
+    plugin._load_watchdog_config()
+    clock.now = T0 + timedelta(minutes=55)
+    plugin._run_plugin_watchdog()
+    assert quiet.restarts == 1
+    assert any("restarted again" in m for m, _ in indigo_mod.server.lines)
 
 
 def test_a_crash_is_still_restarted_while_the_file_is_broken(plugin_mod, indigo_mod, plugin,

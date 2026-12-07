@@ -17,15 +17,16 @@
 
     <Field id="zwave_battery_hours" type="textfield" defaultValue="24">
         <Label>Battery device threshold (hours)</Label>
-        <Description>Alert if a battery-powered Z-Wave device has not communicated for this many hours.</Description>
+    </Field>
+    <Field id="label_zwave_battery_hours_info" type="label">
+        <Label>Alert if a battery-powered Z-Wave device has not communicated for this many hours.</Label>
     </Field>
 
     <Field id="zwave_mains_hours" type="textfield" defaultValue="6">
         <Label>Mains device quiet time (hours)</Label>
-        <Description>How long a mains node may be quiet before it is checked on.</Description>
     </Field>
     <Field id="label_zwave_mains_hours_info" type="label">
-        <Label>Silence is not treated as a fault on a mains Z-Wave device — a light or a repeater nobody has commanded is legitimately quiet for months, and measurement shows the healthy and the dead interleave completely, from three months to two years of silence. So this is not an alert threshold. When a mains node has been quiet for this long, the plugin sends it a status request, and Indigo's own errorState gives the verdict on the next scan. A node that answers stays silent and healthy; a node that does not is reported. Rate-limited to one check per node per period, so the traffic is a handful of frames. Setting it to 0 turns the checking off, and a dead mains node will then go unnoticed for as long as nothing else commands it.</Label>
+        <Label>How long a mains node may be quiet before it is checked on. Silence is not treated as a fault on a mains Z-Wave device — a light or a repeater nobody has commanded is legitimately quiet for months, and measurement shows the healthy and the dead interleave completely, from three months to two years of silence. So this is not an alert threshold. When a mains node has been quiet for this long, the plugin sends it a status request, and Indigo's own errorState gives the verdict on the next scan. A node that answers stays silent and healthy; a node that does not is reported. Rate-limited to one check per node per period, so the traffic is a handful of frames. Setting it to 0 turns the checking off, and a dead mains node will then go unnoticed for as long as nothing else commands it.</Label>
     </Field>
 
     <Field id="sep_ecowitt" type="separator"/>
@@ -64,7 +65,7 @@
         <Label>Quiet devices — sensors that are silent by design</Label>
     </Field>
     <Field id="label_quiet2" type="label">
-        <Label>Some sensors report only when something happens — a cupboard door that opens twice a week is healthy after days of silence, but every threshold above would call it offline. Give any such device a longer threshold of its own in quiet_devices.json (written on first run, in the same folder as the exclusions file). Entries take a device id or name plus a number of hours, or "never". Edits apply on the next scan, with no restart. A hard fault still alerts either way. Use "Show Quiet Devices" to see what is in force.</Label>
+        <Label>Some sensors report only when something happens — a cupboard door that opens twice a week is healthy after days of silence, but every threshold above would call it offline. Give any such device a longer threshold of its own in quiet_devices.json (written on first run, in the same folder as the exclusions file). Entries take a device id or name plus a number of hours, or "never". A device that is switched off at the wall by design, such as a washing-machine plug, can be given "offline_hours" instead: how long it may be out of contact before it is reported. Edits apply on the next scan, with no restart. A hard fault still alerts either way. Use "Show Quiet Devices" to see what is in force.</Label>
     </Field>
 
     <Field id="sep_reminder" type="separator"/>
@@ -100,7 +101,7 @@
         <Label>Plugin Watchdog — restart crashed or wedged plugins</Label>
     </Field>
     <Field id="label_watchdog2" type="label">
-        <Label>Auto-discovers any plugin that owns comms devices and restarts it if it crashes (enabled but not running) or wedges (newest device comm older than its threshold). A denylist keeps native/virtual/derived/bridge plugins out; tuned thresholds apply where known. Policy is editable in watchdog_plugins.json (written on first run). Claude Bridge is always excluded.</Label>
+        <Label>Auto-discovers any plugin that owns comms devices and restarts it if it crashes (enabled but not running at two checks in a row) or wedges (newest device comm older than its threshold). A denylist keeps native/virtual/derived/bridge plugins out; tuned thresholds apply where known. Policy is editable in watchdog_plugins.json (written on first run). Claude Bridge is always excluded.</Label>
     </Field>
 
     <Field id="watchdogEnabled" type="checkbox" defaultValue="true">
@@ -118,7 +119,7 @@
         <Label>Auto-discovered default stale threshold (minutes)</Label>
     </Field>
     <Field id="label_watchdogDefaultStaleMin_info" type="label">
-        <Label>Wedge threshold for auto-discovered plugins that have no tuned override. A plugin whose devices only report when something happens can look wedged at this figure: if a restart brings no traffic back, the watchdog stops restarting it for being quiet and says so. Tune individual plugins in watchdog_plugins.json.</Label>
+        <Label>Wedge threshold for auto-discovered plugins that have no tuned override, at least 5 minutes. A plugin whose devices only report when something happens can look wedged at this figure. If a restart brings no traffic back, the watchdog says so once, then tries only one restart a day for being quiet, without a message, until one of its devices is heard from. A plugin whose devices are quiet for long spells and then speak by themselves has its limit stretched to fit them, up to twelve hours, and the stretch goes once the spells stop. A plugin that stops running is always restarted. Tune individual plugins in watchdog_plugins.json.</Label>
     </Field>
 
     <Field id="sep_debug" type="separator"/>

@@ -211,6 +211,9 @@ def test_no_restart_in_the_first_minutes_after_start(plugin_mod, indigo_mod, plu
     assert watched.restarts == 0
     clock.now = T0 + timedelta(minutes=plugin_mod.WATCHDOG_STARTUP_GRACE_MIN + 1)
     plugin._run_plugin_watchdog()
+    assert watched.restarts == 0, "seen not running once: noted, not yet restarted (2.17.0)"
+    clock.now = T0 + timedelta(minutes=plugin_mod.WATCHDOG_STARTUP_GRACE_MIN + 11)
+    plugin._run_plugin_watchdog()
     assert watched.restarts == 1, "after the grace a crashed plugin is restarted"
 
 
@@ -219,6 +222,8 @@ def test_a_long_gap_starts_a_new_grace(plugin_mod, indigo_mod, plugin,
     watched, clock = crashed_setup(plugin_mod, indigo_mod, plugin, monkeypatch)
     plugin._run_plugin_watchdog()                                    # grace starts
     clock.now = T0 + timedelta(minutes=11)
+    plugin._run_plugin_watchdog()                                    # seen not running
+    clock.now = T0 + timedelta(minutes=21)
     plugin._run_plugin_watchdog()                                    # restart #1
     assert watched.restarts == 1
     clock.now = T0 + timedelta(hours=3)                              # Mac slept
@@ -227,6 +232,9 @@ def test_a_long_gap_starts_a_new_grace(plugin_mod, indigo_mod, plugin,
     plugin._run_plugin_watchdog()
     assert watched.restarts == 1, "no judging straight after a wake"
     clock.now = T0 + timedelta(hours=3, minutes=11)
+    plugin._run_plugin_watchdog()
+    assert watched.restarts == 1, "a sighting before the sleep does not confirm a crash"
+    clock.now = T0 + timedelta(hours=3, minutes=21)
     plugin._run_plugin_watchdog()
     assert watched.restarts == 2
 
