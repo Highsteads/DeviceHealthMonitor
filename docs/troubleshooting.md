@@ -52,7 +52,7 @@ The watchdog has restarted the plugin as many times as it is allowed today, and 
 
 ## Restarting a plugin did not help
 
-The watchdog restarted a plugin for being quiet as many times as it is allowed in a day, and none of its devices has been heard from since any of them. It stops until midnight, then tries one restart a day while the plugin stays quiet, without sending a message, and goes back to normal once one of its devices speaks. It still restarts the plugin if it crashes. Most often the plugin is fine and its devices simply have nothing to report. Give it a longer time limit, or `null` for never, in `watchdog_plugins.json`. The [plugin watchdog](watchdog.md#when-a-restart-did-not-help) page explains more.
+The watchdog restarted a plugin for being quiet as many times in a row as it is allowed in a day, and none of its devices has been heard from since any of them. If some of those restarts were yesterday, the message says how many more it gets today. Once today's limit is reached it stops until midnight, then tries one restart a day while the plugin stays quiet, without sending a message, and goes back to normal once one of its devices speaks. It still restarts the plugin if it crashes. Most often the plugin is fine and its devices simply have nothing to report. Give it a longer time limit, or `null` for never, in `watchdog_plugins.json`. The [plugin watchdog](watchdog.md#when-a-restart-did-not-help) page explains more.
 
 ## The log says an entry in the quiet devices file was skipped
 

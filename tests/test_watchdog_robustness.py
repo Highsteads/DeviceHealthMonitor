@@ -13,6 +13,7 @@
 
 import json
 import os
+import types
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta
 
@@ -401,16 +402,28 @@ def test_a_scan_fault_does_not_stop_the_watchdog(plugin_mod, indigo_mod, plugin,
 
 
 def test_the_loop_runs_a_cycle_then_sleeps(plugin_mod, indigo_mod, plugin, monkeypatch):
-    cycles = []
-    monkeypatch.setattr(plugin, "_run_cycle", lambda: cycles.append(1))
+    # 2.17.1: the wait between cycles is slept in steps (so the second look at a
+    # stopped plugin can come between them), adding up to one scan interval.
+    cycles, slept = [], []
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(plugin_mod, "time", types.SimpleNamespace(monotonic=lambda: clock["t"]))
+
+    def run_cycle():
+        cycles.append(1)
+        if len(cycles) == 2:
+            raise plugin.StopThread()
+    monkeypatch.setattr(plugin, "_run_cycle", run_cycle)
 
     def sleep(seconds):
-        if seconds == plugin.scan_interval_sec:
-            raise plugin.StopThread()
+        slept.append(seconds)
+        clock["t"] += seconds
     monkeypatch.setattr(plugin, "sleep", sleep)
     with pytest.raises(plugin.StopThread):
         plugin.runConcurrentThread()
-    assert cycles == [1]
+    assert cycles == [1, 1]
+    assert slept[0] == 30
+    assert sum(slept[1:]) == pytest.approx(plugin.scan_interval_sec)
+    assert max(slept[1:]) <= plugin_mod.CRASH_WAIT_STEP_SEC
 
 
 def test_one_odd_zwave_node_does_not_end_the_scan(plugin_mod, indigo_mod, plugin, pushover,

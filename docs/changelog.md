@@ -5,6 +5,16 @@ nav_order: 10
 
 # Version history
 
+## 2.17.1 — 8 December 2026
+
+The last round of the review of 2.17.0, which found nothing that made it worse than 2.15.2 but a few places where it could be better.
+
+- **A plugin that has stopped is restarted about a minute and a half after it is first seen stopped.** 2.17.0 waited for the next check before trusting what it saw, so at the usual ten-minute check a crash took thirteen minutes to put right, and up to twenty. Now the watchdog takes its second look ninety seconds later, and if the plugin is running again by then, because Woad, you or an update was restarting it, it is left alone.
+- **A plugin that writes to its devices as it starts no longer puts off its high-priority message for days when it really dies.** If its devices are quiet every night, its time limit is stretched to fit, up to about ten hours, and each restart's own writes made it look fresh again, so a dead one was restarted only twice a day and never reached its daily limit. The first high-priority message came five or six days later. Now, once a restart for being quiet has brought nothing back, the stretch is set aside until one of its devices is heard from, and the plugin is judged at its own limit again. In the same case 2.15.2 sent its message fifteen and a half hours after the plugin died, and this does it in under fourteen.
+- **Restarts that did not help are told about even when they fall either side of midnight.** When a full day's worth of restarts for being quiet has brought nothing back, but some of them were yesterday, the **did not help** message goes at once at high priority, saying how many more restarts it gets today. It is not sent again when the daily limit is reached.
+- **One high-priority message a day, as in 2.15.2.** A plugin that used up its restarts in an outage, came back by itself and then stopped again the same day used to get **did not help** and then **needs attention**, both at high priority. The second now comes at normal priority, so you still hear about it.
+- **The Configure dialog says what the watchdog really does** about a quiet plugin: one high-priority message, then one restart a day written to the Event Log, with the message repeated once a week at normal priority while it stays quiet.
+
 ## 2.17.0 — 7 December 2026
 
 This release carries 2.16.0 as well, which was held back after its own review and never released by itself. Its first draft was held too, because in three ways it could leave a plugin that had really died less watched than 2.15.2 did, and what follows is the version that came out of that.
