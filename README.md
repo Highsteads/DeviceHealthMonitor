@@ -2,7 +2,7 @@
 
 **Tells your phone when a device in Indigo stops answering, and restarts a plugin that has stopped working.**
 
-**Version:** 2.17.1 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later and the Pushover plugin
+**Version:** 2.17.2 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later and the Pushover plugin
 
 **[Read the full guide](https://highsteads.github.io/DeviceHealthMonitor/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -48,6 +48,8 @@ The plugin watchdog works with almost any plugin that runs devices.
 The [full guide](https://highsteads.github.io/DeviceHealthMonitor/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v2.17.2** — A plugin that is quiet for more than twelve hours a day is no longer restarted three times and paged every night: once its long quiet has outlasted the restarts and it has spoken by itself, the next one gets a single restart, unless it goes on a quarter longer than the one before (counted as a day at most), when it is treated as a plugin that has gone quiet, so a death soon after a long outage is still paged within a day and a half. A plugin with a long time limit of its own gets one restart a day once restarts are not helping, as the message says. A stopped plugin's **needs attention** is always high priority, and a plugin first seen stopped just before another's second look gets its own ninety seconds on.
 
 **v2.17.1** — A plugin that stops running is restarted about a minute and a half after it is first seen stopped, not at the next check ten minutes later, and one that is running again by then is left alone. A plugin that writes to its devices as it starts, and whose limit had been stretched to fit long quiet spells, no longer takes days to raise a high-priority message when it really dies. An outage followed by a wedge on the same day brings one high-priority message, not two.
 

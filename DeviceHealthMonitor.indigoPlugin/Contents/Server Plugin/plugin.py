@@ -5,8 +5,8 @@
 #              status and sends consolidated Pushover alerts, AND auto-discovers
 #              comms plugins, restarting any that crash or wedge.
 # Author:      CliveS & Claude Opus 5.5
-# Date:        08-12-2026 00:18
-# Version:     2.17.1
+# Date:        08-12-2026 01:05
+# Version:     2.17.2
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -280,7 +280,7 @@ def error_reason(protocol, error_state):
 
 PLUGIN_ID      = "com.clives.indigoplugin.device-health-monitor"
 PLUGIN_NAME    = "Device Health Monitor"
-PLUGIN_VERSION = "2.17.1"
+PLUGIN_VERSION = "2.17.2"
 
 EXCLUSIONS_FILE = os.path.expanduser(
     "~/Documents/Indigo/DeviceHealthMonitor/exclusions.json"
@@ -694,6 +694,26 @@ LEARN_SPELLS_KEPT  = 10
 # someone measured its cadence. One three-hour upstream outage that SigenEnergy
 # Manager rode out by itself had stretched its 10 minutes to 237 for a day.
 LEARN_TUNED_FACTOR = 3
+
+# Quiet longer than any stretch (2.17.2). A plugin quiet by design for more than
+# LEARN_CAP_MIN a day can never have that quiet learned, so each day it went past
+# its limit, a restart did not help, the stretch was set aside, it was restarted up
+# to the daily cap and paged, and then it spoke by itself: 43 restarts and 14 high-
+# priority messages in a fortnight for a plugin quiet 16 hours a day. Now, when a
+# silence longer than QUIET_CARRY_MIN_SPELL that restarts did not shorten ends with
+# the plugin speaking by itself, those restarts are carried over to the next
+# silence, if it starts within QUIET_CARRY_HOURS. There they count toward the cap
+# of unhelpful restarts in a row, so one unhelpful restart latches the plugin. Only
+# while the new silence is no longer than the one before it, plus LEARN_MARGIN, and
+# that one is counted as no more than QUIET_CARRY_MAX_MIN however long it was: past
+# that it is not the plugin's usual quiet, the carry is dropped, and it is restarted
+# and reported as a new failure. Never for a plugin with a tuned limit of its own.
+# The ceiling came from the audit of 2.17.2 as first written, which measured against
+# the longest silence in the chain: a three-day outage that ended by itself, then a
+# death three hours later, went unreported for 90 hours.
+QUIET_CARRY_MIN_SPELL = LEARN_CAP_MIN
+QUIET_CARRY_HOURS     = 24
+QUIET_CARRY_MAX_MIN   = 1440
 
 # Messages about a restart that Pushover could not take are kept (persisted with the
 # restart counts) and sent at a later check. At most this many per plugin, none
@@ -3394,7 +3414,7 @@ class Plugin(indigo.PluginBase):
                         log(f"Watchdog: {self._plugin_label(pid)} {verdict} ({reason}), not "
                             f"restarted while {WATCHDOG_CONFIG_FILE} cannot be read")
                     continue
-                if verdict == "crashed" and not self._crash_confirmed(pid, now):
+                if verdict == "crashed" and not self._crash_confirmed(pid, now, policy):
                     continue
                 if verdict in ("crashed", "wedged"):
                     self._maybe_restart_plugin(pid, policy, verdict, reason, now)
@@ -3437,7 +3457,7 @@ class Plugin(indigo.PluginBase):
                         log(f"Watchdog: {self._plugin_label(pid)} is running again, so it "
                             f"was not restarted")
                     continue
-                if not self._crash_confirmed(pid, now):
+                if not self._crash_confirmed(pid, now, policy):
                     continue
                 # Left in `seen`, as at a full check: a restart held back by the
                 # cooldown or the daily limit is decided again at the next check.
@@ -3488,6 +3508,10 @@ class Plugin(indigo.PluginBase):
         the latch, the day's trial, the run of unhelpful restarts and, since 2.17.0's
         review, the week's hold on the "did not help" message: left in place, that
         hold sent a plugin's NEXT failure to the log only for up to seven days.
+        2.17.2: a silence longer than QUIET_CARRY_MIN_SPELL that restarts did not
+        shorten is carried to the next one instead, with the week's hold, while the
+        plugin keeps that pattern (see QUIET_CARRY_MIN_SPELL); a silence longer than
+        the one carried drops both and is told as a new failure.
         """
         rec = self.restart_state.get(pid)
         if not rec:
@@ -3501,14 +3525,92 @@ class Plugin(indigo.PluginBase):
             return
         if issued is None or newest > issued + timedelta(minutes=RESTART_WRITES_MIN):
             was_held = bool(rec.get("quiet_latch") or rec.get("quiet_trial")
-                            or rec.get("quiet_told_at") or rec.get("quiet_escalated"))
+                            or rec.get("quiet_escalated"))
+            # A long silence that restarts did not shorten, ended by the plugin
+            # itself, is carried to the next one (2.17.2), and so is the week's hold on
+            # the message: it is the plugin's usual quiet, not a new failure.
+            carried = self._carry_quiet_run(pid, rec, newest)
             rec["quiet_latch"] = None
-            for key in ("quiet_trial", "quiet_retry_at", "quiet_told_at", "quiet_run",
-                        "quiet_escalated"):
+            for key in ("quiet_trial", "quiet_retry_at", "quiet_run", "quiet_escalated",
+                        "quiet_from", "quiet_latch_carry"):
                 rec.pop(key, None)
+            if carried:
+                log(f"Watchdog: {self._plugin_label(pid)} has been heard from again, after "
+                    f"{span_words(carried / 60.0)} of quiet that restarts did not shorten. If "
+                    f"it goes quiet again within a day, it is restarted once and then left "
+                    f"until it is heard from, unless it stays quiet longer than it did this "
+                    f"time; then it is restarted and reported as before")
+                return
+            carry_at = self._parse_iso(rec.get("quiet_carry_at"))
+            if carry_at is None or now - carry_at > timedelta(hours=QUIET_CARRY_HOURS):
+                was_held = was_held or bool(rec.get("quiet_told_at"))
+                for key in ("quiet_told_at", "quiet_carry", "quiet_carry_len",
+                            "quiet_carry_at"):
+                    rec.pop(key, None)
+            # else: speaking as usual between its long silences, so the hold stays.
             if was_held:
                 log(f"Watchdog: {self._plugin_label(pid)} has been heard from again, so "
                     f"if it goes quiet it is restarted and reported as before")
+
+    def _has_tuned_limit(self, pid):
+        """True when the plugin has a silence limit of its own in the overrides."""
+        tuned = (self.watchdog_overrides.get(pid) or {}).get("stale_minutes")
+        return isinstance(tuned, (int, float)) and not isinstance(tuned, bool)
+
+    def _carry_quiet_run(self, pid, rec, newest):
+        """Carry a long, unhelped silence's restarts over to the next one. (2.17.2)
+
+        Called as the plugin is heard from. Returns the silence's length in minutes
+        when it is carried, else 0. Only a silence with restarts for silence in it,
+        longer than QUIET_CARRY_MIN_SPELL. It adds to a carry still in force (the
+        silence began within QUIET_CARRY_HOURS of the last one's end) and starts a new
+        one otherwise; either way the length kept is this silence's, at most
+        QUIET_CARRY_MAX_MIN. Any other end leaves an earlier carry as it is, to expire.
+        """
+        run   = _as_int(rec.get("quiet_run", 0), 0)
+        start = self._parse_iso(rec.get("quiet_from"))
+        if run <= 0 or start is None or self._has_tuned_limit(pid):
+            return 0
+        minutes = (newest - start).total_seconds() / 60.0
+        if minutes <= QUIET_CARRY_MIN_SPELL:
+            return 0
+        prev_at  = self._parse_iso(rec.get("quiet_carry_at"))
+        prev_len = _as_float(rec.get("quiet_carry_len"), None)
+        carry    = run
+        if (prev_at is not None and isinstance(prev_len, float)
+                and start - prev_at <= timedelta(hours=QUIET_CARRY_HOURS)):
+            carry  += _as_int(rec.get("quiet_carry", 0), 0)
+        rec["quiet_carry"]     = min(carry, 100)          # only ever compared with the cap
+        # The next silence is measured against this one only, never the longest in
+        # the chain, and never against more than QUIET_CARRY_MAX_MIN (2.17.2, after
+        # its audit): one long outage that ended by itself must not let a death soon
+        # after it go unreported for days.
+        rec["quiet_carry_len"] = round(min(minutes, QUIET_CARRY_MAX_MIN), 1)
+        rec["quiet_carry_at"]  = newest.isoformat()
+        return minutes
+
+    def _quiet_carry(self, pid, rec, now):
+        """The unhelpful restarts carried into this silence, or 0. (2.17.2)
+
+        In force only while this silence began within QUIET_CARRY_HOURS of the end of
+        the one carried, and has not yet lasted longer than it (at most
+        QUIET_CARRY_MAX_MIN), plus LEARN_MARGIN. The tuned-limit check matters: an
+        override added after the carry formed (watchdog_plugins.json is re-read every
+        cycle) must stop it at once.
+        """
+        carry = _as_int(rec.get("quiet_carry", 0), 0)
+        if carry <= 0 or self._has_tuned_limit(pid):
+            return 0
+        start  = self._parse_iso(rec.get("quiet_from"))
+        end    = self._parse_iso(rec.get("quiet_carry_at"))
+        length = _as_float(rec.get("quiet_carry_len"), None)
+        if start is None or end is None or not isinstance(length, float):
+            return 0
+        if start - end > timedelta(hours=QUIET_CARRY_HOURS):
+            return 0
+        if (now - start).total_seconds() / 60.0 > length * LEARN_MARGIN:
+            return 0
+        return carry
 
     def _quiet_latch_holds(self, pid, policy, devs, now):
         """True when a 'wedged' plugin must not be restarted, because restarts are not helping."""
@@ -3516,6 +3618,19 @@ class Plugin(indigo.PluginBase):
         if not rec:
             return False
         label = self._plugin_label(pid)
+        if rec.get("quiet_latch") and rec.get("quiet_latch_carry"):
+            if not self._quiet_carry(pid, rec, now):
+                # Latched as the plugin's usual long quiet, and now quieter for longer
+                # than that (2.17.2): treat it as a new failure. Its restarts start
+                # again, and the run reaching the cap is told at high priority.
+                rec["quiet_latch"] = None
+                for key in ("quiet_retry_at", "quiet_trial", "quiet_latch_carry",
+                            "quiet_carry", "quiet_carry_len", "quiet_carry_at"):
+                    rec.pop(key, None)
+                log(f"Watchdog: {label} has now been quiet for longer than it usually is "
+                    f"between the times it speaks by itself, so it is restarted and "
+                    f"reported as a plugin that has gone quiet", level="WARNING")
+                return False
         if rec.get("quiet_latch"):
             retry = self._parse_iso(rec.get("quiet_retry_at"))
             if retry is None:
@@ -3569,8 +3684,27 @@ class Plugin(indigo.PluginBase):
         # traffic, with today's cap reached so that 2.15.2 would stop here too.
         cap   = _as_int(policy.get("max_per_day", 3), 3)
         count = _as_int(rec.get("restarts_today", 0), 0)
-        if self.watchdog_dry_run or cap <= 0 or run < cap:
+        if self.watchdog_dry_run or cap <= 0:
             return False
+        carry = self._quiet_carry(pid, rec, now) if run < cap else 0
+        if run + carry < cap:
+            return False
+        if count < cap and carry:
+            # The plugin's usual long quiet (2.17.2): the restarts carried from the
+            # silences before it make the cap, so latch it now, as a daily latch.
+            rec["quiet_latch_carry"] = True
+            self._form_quiet_latch(rec, label, issued, newest, now, run, at_cap=False,
+                                   carried=carry)
+            return True
+        escalated = self._parse_iso(rec.get("quiet_escalated"))
+        if count < cap and escalated is not None and escalated.date() < now.date():
+            # Told yesterday or before that it would be restarted up to the cap that
+            # day and then once a day (2.17.2). With a limit of eight hours or more and
+            # start-up writes the cap is never reached at a check, so keep that word:
+            # latch it now. Nothing more is sent; the message went with the escalation.
+            rec.pop("quiet_escalated", None)
+            self._form_quiet_latch(rec, label, issued, newest, now, run, at_cap=False)
+            return True
         if count < cap:
             # A full cap of restarts in a row has not helped, but they were spread
             # over midnight, so today's count is short of the cap (2.17.1). Say so
@@ -3598,7 +3732,7 @@ class Plugin(indigo.PluginBase):
                                     count=run, left=left)
         self._watchdog_send(rec, title, body, "1", now)
 
-    def _form_quiet_latch(self, rec, label, issued, newest, now, run, at_cap):
+    def _form_quiet_latch(self, rec, label, issued, newest, now, run, at_cap, carried=0):
         """Latch a plugin until midnight and say so, at most weekly while it stays silent."""
         rec["quiet_latch"] = issued.isoformat()
         retry = self._next_midnight(now)
@@ -3607,12 +3741,20 @@ class Plugin(indigo.PluginBase):
         # At the cap this stands where 2.15.2 logged an ERROR and sent a high-
         # priority "needs attention", so it is no quieter than that. The daily
         # latches after it are a WARNING, and a normal-priority message once a week.
-        log(f"Watchdog: {label} has now been restarted {_times_word(run)} in a row for "
-            f"being quiet, the last time at {issued.strftime('%H:%M')}, and none of its "
-            f"devices has been heard from (newest comm {newest.strftime('%H:%M:%S')}). Not restarting "
-            f"it for being quiet before {retry.strftime('%H:%M %d-%b')} unless one of its "
-            f"devices is heard from; it is still restarted if it stops running.",
-            level="ERROR" if at_cap else "WARNING")
+        if carried:
+            log(f"Watchdog: {label} is quiet again, as it was before it last spoke by "
+                f"itself, and the restart at {issued.strftime('%H:%M')} brought nothing "
+                f"back, as restarts did not in the long quiet before it. Not restarting it "
+                f"for being quiet before {retry.strftime('%H:%M %d-%b')} unless one of its "
+                f"devices is heard from or it stays quiet longer than it did then; it is "
+                f"still restarted if it stops running.", level="WARNING")
+        else:
+            log(f"Watchdog: {label} has now been restarted {_times_word(run)} in a row for "
+                f"being quiet, the last time at {issued.strftime('%H:%M')}, and none of its "
+                f"devices has been heard from (newest comm {newest.strftime('%H:%M:%S')}). "
+                f"Not restarting it for being quiet before {retry.strftime('%H:%M %d-%b')} "
+                f"unless one of its devices is heard from; it is still restarted if it stops "
+                f"running.", level="ERROR" if at_cap else "WARNING")
         if at_cap:
             # It stands for 2.15.2's "needs attention", the one high-priority
             # message of the day (2.17.1). If the plugin speaks and then stops again
@@ -3734,27 +3876,64 @@ class Plugin(indigo.PluginBase):
 
     # ── crashes and health states (2.17.0) ───────────────────────────────────
 
-    def _crash_confirmed(self, pid, now):
+    def _crash_confirmed(self, pid, now, policy=None):
         """True once a plugin has been seen not running at two looks in a row.
 
         The first sighting is only noted: a restart started by someone else (Woad,
         the user, a plugin update) looks the same for a few seconds. 2.17.1: it also
         books the second look CRASH_RECHECK_SEC later (_wait_for_next_cycle), rather
-        than leaving it to the next full check.
+        than leaving it to the next full check. 2.17.2: a look too soon to confirm
+        books the second look again, CRASH_RECHECK_SEC after the first sighting, so a
+        plugin first seen just before another's second look is not left to the next
+        full check; and the first sighting's log line says what will happen.
         """
         seen  = self.__dict__.setdefault("_not_running_seen", {})
         first = seen.get(pid)
         if first is None:
             seen[pid] = now
-            due = time.monotonic() + CRASH_RECHECK_SEC
-            booked = self.__dict__.get("_crash_recheck_due")
-            self._crash_recheck_due = due if booked is None else min(booked, due)
-            log(f"Watchdog: {self._plugin_label(pid)} is not running. It is restarted if it "
-                f"is still not running in a minute and a half.")
+            self._book_crash_recheck(CRASH_RECHECK_SEC)
+            log(f"Watchdog: {self._plugin_label(pid)} is not running. "
+                f"{self._crash_plan_words(pid, policy or {}, now)}")
             return False
-        if (now - first).total_seconds() < CRASH_CONFIRM_SEC:
+        waited = (now - first).total_seconds()
+        if waited < CRASH_CONFIRM_SEC:
+            self._book_crash_recheck(max(CRASH_RECHECK_SEC - waited, 1.0))
             return False
         return True
+
+    def _book_crash_recheck(self, seconds):
+        """Book the second look `seconds` from now, keeping any earlier booking."""
+        due    = time.monotonic() + float(seconds)
+        booked = self.__dict__.get("_crash_recheck_due")
+        self._crash_recheck_due = due if booked is None else min(booked, due)
+
+    def _crash_plan_words(self, pid, policy, now):
+        """What happens next to a plugin first seen stopped, as a sentence. (2.17.2)
+
+        2.17.1 always said it would be restarted in a minute and a half, even when
+        the cooldown or the daily limit would hold the restart back.
+        """
+        rec  = self.restart_state.get(pid) or {}
+        dry  = self.watchdog_dry_run
+        last = self._parse_iso(rec.get("last_dry_run" if dry else "last_restart"))
+        count    = _as_int(rec.get("dry_runs_today" if dry else "restarts_today", 0), 0)
+        cap      = _as_int(policy.get("max_per_day", 3), 3)
+        cooldown = _as_float(policy.get("cooldown_minutes", 30), 30)
+        if cap <= 0:
+            return ("It is set never to be restarted, so if it is still not running in a "
+                    "minute and a half it is reported instead.")
+        if count >= cap:
+            return (f"It has already had the {number_word(cap)} "
+                    f"{'restart' if cap == 1 else 'restarts'} allowed today, so it is not "
+                    f"restarted again before tomorrow.")
+        verb = "In dry run it would be restarted" if dry else "It is restarted"
+        if last is not None:
+            until = last + timedelta(minutes=cooldown)
+            if until > now + timedelta(seconds=CRASH_RECHECK_SEC):
+                return (f"It was last restarted at {clock_words(last)}, so it waits for the "
+                        f"cooldown. {verb} at the first check after {clock_words(until)} if "
+                        f"it is still not running then.")
+        return f"{verb} if it is still not running in a minute and a half."
 
     def _check_health_state(self, pid, policy, devs, now):
         """Report a plugin whose own health state says it is not working. Never restarts.
@@ -3993,7 +4172,10 @@ class Plugin(indigo.PluginBase):
                                                 now, count=count, cap=max_per_day)
                     # Normal priority if "did not help" already went at high priority
                     # today (2.17.1): one high-priority message a day, as in 2.15.2.
-                    told = rec.get("high_priority_day") == now.strftime("%Y-%m-%d")
+                    # A plugin that has stopped running is always high priority
+                    # (2.17.2): a crash is news whatever its silence was told earlier.
+                    told = (verdict != "crashed"
+                            and rec.get("high_priority_day") == now.strftime("%Y-%m-%d"))
                     sent = self._send_pushover(title, body, priority="0" if told else "1")
                 if sent:
                     rec[cap_key] = True
@@ -4012,6 +4194,10 @@ class Plugin(indigo.PluginBase):
             return
 
         log(f"Watchdog restarting {label} — {verdict}: {reason}", level="WARNING")
+        # A sighting of it stopped from before this restart says nothing about it
+        # afterwards (2.17.2): left in place, a single sighting after a short cooldown
+        # restarted it at once, and the second look called it "running again".
+        self.__dict__.setdefault("_not_running_seen", {}).pop(pid, None)
         try:
             try:
                 indigo.server.getPlugin(pid).restart(waitUntilDone=False)
@@ -4042,7 +4228,16 @@ class Plugin(indigo.PluginBase):
         # from a device clears it (_review_quiet_latch); a restart after a crash
         # starts it again from nothing, because it says nothing about silence.
         rec["quiet_run"] = (_as_int(rec.get("quiet_run", 0), 0) + 1) if verdict == "wedged" else 0
+        if rec["quiet_run"] == 1:
+            # Where this silence began, for carrying a long one over (2.17.2).
+            age = getattr(reason, "age_min", None)
+            try:
+                rec["quiet_from"] = (now - timedelta(minutes=float(age))).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                rec.pop("quiet_from", None)
         if verdict != "wedged":
+            rec.pop("quiet_from", None)
+            rec.pop("quiet_latch_carry", None)
             # A plugin restarted after a crash starts afresh: if it then sits silent
             # it is restarted for that at each cooldown, as 2.15.2 did, and latched
             # again only after a full cap of restarts for silence brings nothing.

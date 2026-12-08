@@ -5,6 +5,17 @@ nav_order: 10
 
 # Version history
 
+## 2.17.2 — 8 December 2026
+
+The last round of the review of 2.17.1, which again found nothing that made it worse than 2.15.2, and a few places where it could be better.
+
+- **A plugin that is quiet for more than twelve hours a day is no longer restarted three times and paged every night.** The watchdog never stretches a plugin's time limit past twelve hours, so each night one restart did nothing, the stretch was set aside, and the plugin was restarted up to its daily limit and sent a high-priority message, before speaking again by itself in the morning. A plugin quiet sixteen hours a day got 43 restarts and 14 high-priority messages in a fortnight. Now, once a silence of more than twelve hours has outlasted the restarts and ended with the plugin speaking by itself, the next silence that starts within a day gets one restart, and if that brings nothing it is left until it speaks: about one restart a day, and one high-priority message in the fortnight. If a silence goes on a quarter longer than the one before, it is not the plugin's usual quiet, and it is restarted and paged as a plugin that has gone quiet. The one before is counted as a day at most, however long it was, so a plugin that dies soon after a three-day or week-long outage is still paged within a day and a half, not three or nine days later.
+- **A plugin with a long time limit of its own now gets one restart a day once restarts are not helping**, as the **did not help** message says. With a limit of eight hours or more, and a plugin that writes to its devices as it starts, the day's limit was never reached at a check, so it was restarted every eight hours for ever. Now it is latched the day after the message.
+- **A plugin that has stopped running gets its needs attention message at high priority**, even when a **did not help** message went earlier the same day.
+- **A plugin first seen stopped just before another plugin's second look gets its own second look ninety seconds on**, rather than waiting for the next check, and the Event Log no longer says a plugin the watchdog has just restarted "is running again, so it was not restarted".
+- **A restart forgets that the plugin was seen stopped before it.** With a cooldown shorter than the check, a plugin that stopped again straight after its restart was restarted on a single sighting.
+- **The Event Log says what will happen to a plugin first seen stopped.** It always said it would be restarted in a minute and a half, even when the cooldown or the day's limit would hold the restart back.
+
 ## 2.17.1 — 8 December 2026
 
 The last round of the review of 2.17.0, which found nothing that made it worse than 2.15.2 but a few places where it could be better.
