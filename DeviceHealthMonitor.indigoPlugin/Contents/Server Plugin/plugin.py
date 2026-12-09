@@ -5,8 +5,8 @@
 #              status and sends consolidated Pushover alerts, AND auto-discovers
 #              comms plugins, restarting any that crash or wedge.
 # Author:      CliveS & Claude Opus 5.5
-# Date:        08-12-2026 01:05
-# Version:     2.17.2
+# Date:        09-12-2026
+# Version:     2.17.3
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -280,7 +280,7 @@ def error_reason(protocol, error_state):
 
 PLUGIN_ID      = "com.clives.indigoplugin.device-health-monitor"
 PLUGIN_NAME    = "Device Health Monitor"
-PLUGIN_VERSION = "2.17.2"
+PLUGIN_VERSION = "2.17.3"
 
 EXCLUSIONS_FILE = os.path.expanduser(
     "~/Documents/Indigo/DeviceHealthMonitor/exclusions.json"
@@ -2646,7 +2646,9 @@ class Plugin(indigo.PluginBase):
         answering with errorState "unreachable" (and "wrong device" when another
         Shelly answers at its address), so until 2.11.0 the missing state read as
         online and a dead Gen 1 device could never be reported. Shelly Direct
-        never sets errorState (checked 27-09-2026), so for it nothing changes.
+        4.7.0 and later sets the same two errors, so its devices are judged
+        here too; while its Suppress Offline Alerts is ticked it sets none, and
+        deviceOnline below is the verdict.
 
         Deliberately NOT applied to every protocol: z2mbridge sets errorState
         "offline" from the same availability flag _check_z2m already judges with

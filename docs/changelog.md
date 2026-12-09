@@ -5,6 +5,10 @@ nav_order: 10
 
 # Version history
 
+## 2.17.3 — 9 December 2026
+
+No change to how the plugin works. Shelly Direct 4.7.0 marks a Shelly that has stopped answering, or one with a different device at its address, with an error in Indigo. The plugin already reported those; a note in its code and the guide's table now say so.
+
 ## 2.17.2 — 8 December 2026
 
 The last round of the review of 2.17.1, which again found nothing that made it worse than 2.15.2, and a few places where it could be better.
