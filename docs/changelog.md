@@ -5,6 +5,17 @@ nav_order: 10
 
 # Version history
 
+## 2.18.0 — 10 December 2026
+
+Battery tracking, which the plugin did not have. Other monitors keep a record of batteries, and a flat cell is the commonest reason a sensor goes quiet, so the plugin now says so before the silence.
+
+- **Show Battery Report** in the plugin menu reads every enabled device with a battery level, and every Evohome valve, and writes how many are low and how many are not reporting, a sentence for each low battery, the cells to buy by type, the cells in use, and any battery changed lately.
+- **Which cell a device takes** comes from the Battery Notes library (MIT, 2,410 devices), bundled with the plugin, or from what you set yourself with **Set Battery Type and Count...** or in `battery_info.json`. This part is built from the library, not yet proven on every make; two entries that disagree are shown as not known rather than guessed.
+- **A changed battery is noticed** when a level rises by 25 points or more to 70% or more. **Mark Battery Changed Today...** records one the plugin cannot see.
+- **A Pushover message for low batteries** is in Configure and starts off, because a house may already have another owner of battery messages. It goes out only when the set of low batteries changes, never for a level moving by a point, and says which battery, how low and what to buy.
+- A device the main check has found offline is listed as not reporting and never sent a second message.
+- New settings: **Track batteries** (on), **Battery is low at or under (%)** (30), **Send a Pushover when a battery is low** (off). New guide page: Batteries.
+
 ## 2.17.3 — 9 December 2026
 
 No change to how the plugin works. Shelly Direct 4.7.0 marks a Shelly that has stopped answering, or one with a different device at its address, with an error in Indigo. The plugin already reported those; a note in its code and the guide's table now say so.

@@ -122,6 +122,23 @@
         <Label>Wedge threshold for auto-discovered plugins that have no tuned override, at least 5 minutes. A plugin whose devices only report when something happens can look wedged at this figure. It is restarted at each cooldown up to its daily limit. Once that many restarts in a row have brought no traffic back, the watchdog sends one high-priority message saying so, then tries one restart a day for being quiet, written to the Event Log but not sent, until one of its devices is heard from. While it stays quiet the message is repeated once a week at normal priority. A plugin whose devices are quiet for long spells and then speak by themselves has its limit stretched to fit them, up to twelve hours. The stretch goes once the spells stop, and is set aside after a restart that brings nothing back. A plugin that stops running is restarted about a minute and a half after it is first seen stopped, within its daily limit. Tune individual plugins in watchdog_plugins.json.</Label>
     </Field>
 
+    <Field id="sep_battery" type="separator"/>
+    <Field id="label_battery" type="label">
+        <Label>Battery tracking</Label>
+    </Field>
+    <Field id="batteryTracking" type="checkbox" defaultValue="true">
+        <Label>Track batteries (Show Battery Report in the plugin menu)</Label>
+    </Field>
+    <Field id="batteryLowPercent" type="textfield" defaultValue="30" visibleBindingId="batteryTracking" visibleBindingValue="true">
+        <Label>Battery is low at or under (%)</Label>
+    </Field>
+    <Field id="batteryNotify" type="checkbox" defaultValue="false" visibleBindingId="batteryTracking" visibleBindingValue="true">
+        <Label>Send a Pushover when a battery is low</Label>
+    </Field>
+    <Field id="label_battery_info" type="label">
+        <Label>Reads every device that gives a battery level and says which cell it takes, from a bundled library (the Battery Notes library) or from battery_info.json. The report also lists the cells to buy. A message goes out only when the set of low batteries changes, never for a level drifting by a point. Silence is not repeated here: a battery device that stops reporting is the offline alert's job. Leave the Pushover box clear if another script or plugin already sends battery messages, or each low battery will be reported twice.</Label>
+    </Field>
+
     <Field id="sep_debug" type="separator"/>
 
     <Field id="showDebugInfo" type="checkbox" defaultValue="false">

@@ -33,6 +33,14 @@ Open these with **Plugins → Device Health Monitor → Configure**. A change ta
 | **Z2M device stale threshold (hours)** | How long a Zigbee device may say nothing before it is reported, or for a mains device, before it is asked directly. It starts at 12, which is long enough for battery sensors that report rarely. |
 | **Grace before trusting an offline flag (minutes)** | When Zigbee2MQTT marks a device offline, how long the device must also have been silent before the plugin believes it. It starts at 30. Setting it to 0 means every offline mark is acted on as soon as it is seen. A mains device is still asked directly before it is reported, whatever this is set to. |
 
+## Batteries
+
+| Setting | What it does |
+|---|---|
+| **Track batteries** | Reads the battery of every device that has one, so **Show Battery Report** has something to say. It starts ticked. The [Batteries](batteries.md) page explains it. |
+| **Battery is low at or under (%)** | The level at which a battery is called low. It starts at 30. |
+| **Send a Pushover when a battery is low** | One message when the set of low batteries changes, naming each one and the cells to buy. It starts clear, so a house that already has battery messages does not get them twice. |
+
 ## Daily reminder
 
 | Setting | What it does |

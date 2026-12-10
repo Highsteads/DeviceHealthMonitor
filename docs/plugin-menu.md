@@ -27,6 +27,14 @@ These are under **Plugins → Device Health Monitor**. Each one writes its answe
 | **Toggle Watchdog Dry-Run Mode** | Switches the watchdog between only telling you what it would restart and restarting plugins for real. The change is written to the log as a warning either way, and it is saved in the plugin's settings. |
 | **Reset Watchdog Restart Counters** | Clears every plugin's restart count for the day and its cooldown, so the watchdog may restart it again straight away. Use it once you have sorted out a plugin that reached its daily limit. |
 
+## Batteries
+
+| Menu item | What it does |
+|---|---|
+| **Show Battery Report** | Reads every battery now and writes a report: what is low, what is not reporting, the cells to buy by type, and the cells in use. See [Batteries](batteries.md). |
+| **Set Battery Type and Count...** | Records the cell a device takes, such as CR2032, and how many, in `battery_info.json`. It wins over the built-in library. The count is a whole number from 1 to 20. |
+| **Mark Battery Changed Today...** | Records today as the day that device's battery was changed. |
+
 ## Help
 
 | Menu item | What it does |

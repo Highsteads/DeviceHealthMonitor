@@ -2,7 +2,7 @@
 
 **Tells your phone when a device in Indigo stops answering, and restarts a plugin that has stopped working.**
 
-**Version:** 2.17.3 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later and the Pushover plugin
+**Version:** 2.18.0 | **Author:** CliveS & Claude | **Needs:** Indigo 2022.1 or later and the Pushover plugin
 
 **[Read the full guide](https://highsteads.github.io/DeviceHealthMonitor/)** — setting up, what everything means, and what to do when something goes wrong.
 
@@ -16,6 +16,7 @@ This plugin keeps an eye on the devices in [Indigo](https://www.indigodomo.com) 
 - **Sends one message for everything found offline** in a check, and tells you about each outage once, not at every check.
 - **Asks a mains Zigbee light or Z-Wave node whether it is there** before calling it offline, because a light nobody has used for a while is quiet but perfectly healthy.
 - **Lets a device be quiet or away on purpose.** A cupboard door sensor can be allowed days of silence, and a washing machine plug switched off at the wall can be allowed to be away for a fortnight, while one that never comes back is still reported.
+- **Tracks batteries.** One report in the plugin menu lists what is low, what has stopped reporting, which cell each device takes, and what to buy, added up by cell type. A Pushover message for low batteries is available and starts off.
 - **Watches the plugins themselves** and can restart one that has crashed or stopped hearing from its devices. It starts in a trial mode where it only tells you what it would restart.
 
 ## What it watches
@@ -48,6 +49,8 @@ The plugin watchdog works with almost any plugin that runs devices.
 The [full guide](https://highsteads.github.io/DeviceHealthMonitor/) goes through each step, explains every setting, and covers what to do if something does not work.
 
 ## What's new
+
+**v2.18.0** — Battery tracking. **Show Battery Report** in the plugin menu lists low batteries, devices that are not reporting, the cell each one takes (from the bundled Battery Notes library, or what you set yourself) and what to buy. It notices a changed battery. A Pushover message for low batteries is in Configure and starts off, so a house with its own battery messages does not get them twice. The cell types come from a library and are not yet proven on every make.
 
 **v2.17.3** — No change to how the plugin works: a note in its code and the guide's table now say that Shelly Direct 4.7.0 marks a Shelly that stops answering with an error in Indigo.
 

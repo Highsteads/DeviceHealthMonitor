@@ -4,9 +4,9 @@
 # Description: Device Health Monitor — scans all physical devices for offline/stale
 #              status and sends consolidated Pushover alerts, AND auto-discovers
 #              comms plugins, restarting any that crash or wedge.
-# Author:      CliveS & Claude Opus 5.5
-# Date:        09-12-2026
-# Version:     2.17.3
+# Author:      CliveS & Claude Sonnet 5.5
+# Date:        10-12-2026
+# Version:     2.18.0
 #
 # Release history: docs/changelog.md in the repository.
 
@@ -27,6 +27,10 @@ try:
     from plugin_utils import log_startup_banner
 except ImportError:
     log_startup_banner = None
+try:
+    import battery_logic as bl
+except ImportError:          # a bundle without the module: tracking is off, the scan is not
+    bl = None
 try:
     from plugin_utils import as_bool
 except ImportError:
@@ -280,7 +284,15 @@ def error_reason(protocol, error_state):
 
 PLUGIN_ID      = "com.clives.indigoplugin.device-health-monitor"
 PLUGIN_NAME    = "Device Health Monitor"
-PLUGIN_VERSION = "2.17.3"
+PLUGIN_VERSION = "2.18.0"
+
+# Battery tracking (2.18.0). The library is the Battery Notes library (MIT) bundled
+# beside plugin.py; battery_info.json holds the user's own cell type, count and
+# changed date per device, in the same folder as the other files.
+BATTERY_LIBRARY_FILE = os.path.join(_os.getcwd(), "battery_library.json")
+BATTERY_INFO_FILE = os.path.expanduser(
+    "~/Documents/Indigo/DeviceHealthMonitor/battery_info.json"
+)
 
 EXCLUSIONS_FILE = os.path.expanduser(
     "~/Documents/Indigo/DeviceHealthMonitor/exclusions.json"
@@ -1362,6 +1374,7 @@ PREF_LIMITS = {
                                 REMINDER_MIN_AGE_HOURS, 0, None, False),
     "flapLimitPerWeek":        ("Drops in a week before alerts stop", FLAP_LIMIT, 0, None, True),
     "watchdogDefaultStaleMin": ("Auto-discovered default stale threshold", 60, 5, None, False),
+    "batteryLowPercent":       ("Battery low level", 30, 1, 99, True),
 }
 
 
@@ -1516,6 +1529,15 @@ class Plugin(indigo.PluginBase):
         self._file_problems_said: dict[str, frozenset] = {}
         self._dead_exclusions_said: set[str] = set()
 
+        # Battery tracking (2.18.0): device id -> {"level", "level_at", "replaced"},
+        # the ids last told about, and the library and the user's file.
+        self._battery_records: dict[int, dict] = {}
+        self._battery_told: list[str] = []
+        self._battery_index = ({}, [])
+        self._battery_problem_said: set[str] = set()
+        self._battery_loaded = False
+        self._restore_battery_state()
+
         # Startup banner moved to showPluginInfo on demand (revised 25-May-2026 per Jay).
 
     def _apply_prefs(self, values):
@@ -1563,6 +1585,12 @@ class Plugin(indigo.PluginBase):
         # Drops a device may have in a week before it is called flapping and its
         # further drops stop being sent (2.15.0). 0 = no damping.
         self.flap_limit                = int(num["flapLimitPerWeek"])
+        # Battery tracking (2.18.0). Tracking and the report are on by default; the
+        # phone message is off, because a house may already have one owner of battery
+        # messages and two would say everything twice.
+        self.battery_tracking          = as_bool(values.get("batteryTracking", True), True)
+        self.battery_low_percent       = int(num["batteryLowPercent"])
+        self.battery_notify            = as_bool(values.get("batteryNotify", False), False)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1610,6 +1638,7 @@ class Plugin(indigo.PluginBase):
                     "_last_reminder_day", "")
                 self._persist_alerted()
                 self._persist_watchdog_state()
+                self._persist_battery_state()
             log("Preferences updated")
 
     def _state_lock(self):
@@ -1666,6 +1695,7 @@ class Plugin(indigo.PluginBase):
         stages = (
             ("reloading the device files", self._reload_device_files),
             ("the device scan",            self._run_scan),
+            ("battery tracking",           self._run_battery_scan),
             ("reloading the watchdog rules", self._load_watchdog_config),
             ("the plugin watchdog",        self._run_plugin_watchdog),
         )
@@ -4324,6 +4354,164 @@ class Plugin(indigo.PluginBase):
             self.restart_state = {}
 
     # ------------------------------------------------------------------
+    # Battery tracking (2.18.0)
+    # ------------------------------------------------------------------
+
+    def _restore_battery_state(self):
+        try:
+            data = json.loads(self.pluginPrefs.get("battery_state_json", "{}") or "{}")
+            self._battery_records = {int(k): v for k, v in data.items() if isinstance(v, dict)}
+        except Exception as e:
+            log(f"Battery tracking: could not restore the saved levels: {e}", level="WARNING")
+            self._battery_records = {}
+        try:
+            told = json.loads(self.pluginPrefs.get("battery_told_json", "[]") or "[]")
+            self._battery_told = [str(t) for t in told] if isinstance(told, list) else []
+        except Exception as e:
+            log(f"Battery tracking: could not restore the last message: {e}", level="WARNING")
+            self._battery_told = []
+
+    def _persist_battery_state(self):
+        try:
+            self.pluginPrefs["battery_state_json"] = json.dumps(
+                {str(k): v for k, v in self._battery_records.items()})
+            self.pluginPrefs["battery_told_json"] = json.dumps(self._battery_told)
+            indigo.server.savePluginPrefs()
+        except Exception as e:
+            log(f"Battery tracking: failed to save the levels: {e}", level="ERROR")
+
+    def _battery_say_once(self, problem, level="WARNING"):
+        if problem not in self._battery_problem_said:
+            self._battery_problem_said.add(problem)
+            log(f"Battery tracking: {problem}", level=level)
+
+    def _load_battery_files(self):
+        """The library once, and the user's file every cycle (edits apply without a restart)."""
+        if not self._battery_loaded:
+            self._battery_index, problem = bl.load_library(BATTERY_LIBRARY_FILE)
+            self._battery_loaded = True
+            if problem:
+                self._battery_say_once(problem)
+        info_id, info_name = {}, {}
+        try:
+            if os.path.exists(BATTERY_INFO_FILE):
+                with open(BATTERY_INFO_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                info_id, info_name, problems = bl.parse_info(data)
+                for problem in problems:
+                    self._battery_say_once(f"battery_info.json: {problem}")
+        except Exception as e:
+            self._battery_say_once(f"could not read battery_info.json ({e})")
+        return info_id, info_name
+
+    def _battery_rows(self, now):
+        """One row per tracked device: name, level, verdict, cell type and count."""
+        info_id, info_name = self._load_battery_files()
+        rows = []
+        for dev in indigo.devices:
+            try:
+                if not (getattr(dev, "enabled", True) and getattr(dev, "configured", True)):
+                    continue
+                if dev.name.lower() in self.excluded_names or not bl.is_battery_device(dev):
+                    continue
+                level = bl.valid_level(bl.raw_level(dev))
+                flag = bl.valve_flag(dev)
+                # Silence is the main scan's finding: a device it has latched offline,
+                # or one Indigo marks in error, is "not reporting", and this module
+                # never raises a second alert for it.
+                silent = dev.id in self.alerted or bool(getattr(dev, "errorState", ""))
+                verdict = "silent" if silent else bl.judge(level, flag, self.battery_low_percent)
+                vendor, model = bl.make_model(dev)
+                kind, count, source = bl.cell_for(dev.id, dev.name, vendor, model,
+                                                  info_id, info_name, self._battery_index)
+                rec, replaced_now = bl.update_record(self._battery_records.get(dev.id),
+                                                     level, now)
+                if replaced_now:
+                    log(f"Battery tracking: {dev.name} had its battery changed "
+                        f"(level rose to {level}%).")
+                self._battery_records[dev.id] = rec
+                mine = info_id.get(dev.id) or info_name.get(dev.name.lower()) or {}
+                rows.append({"id": dev.id, "name": dev.name, "level": level, "flag": flag,
+                             "verdict": verdict, "type": kind, "count": count,
+                             "source": source,
+                             "replaced": mine.get("replaced") or rec.get("replaced")})
+            except Exception as e:
+                log(f"Battery tracking: skipped a device it could not read: {e}", level="WARNING")
+        return rows
+
+    def _run_battery_scan(self):
+        """Read every battery, keep the record, and tell the phone only when asked to."""
+        if not self.__dict__.get("battery_tracking", True) or bl is None:
+            return
+        now = datetime.now()
+        before = json.dumps(self._battery_records, sort_keys=True)
+        rows = self._battery_rows(now)
+        ids = {r["id"] for r in rows}
+        self._battery_records = {k: v for k, v in self._battery_records.items() if k in ids}
+        keys = bl.low_keys(rows)
+        if self.battery_notify:
+            if keys and keys != self._battery_told:
+                built = bl.message(rows, now)
+                if built and self._send_pushover(built[0], cap_body(built[1])):
+                    self._battery_told = keys
+            elif not keys and self._battery_told:
+                self._battery_told = []      # all changed; no message for good news
+        if (json.dumps(self._battery_records, sort_keys=True) != before):
+            self._persist_battery_state()
+        elif self._battery_told != self._battery_told_saved():
+            self._persist_battery_state()
+
+    def _battery_told_saved(self):
+        try:
+            return json.loads(self.pluginPrefs.get("battery_told_json", "[]") or "[]")
+        except Exception:
+            return []
+
+    def batteryDeviceList(self, filter="", valuesDict=None, typeId="", targetId=0):
+        """The menu list of devices that give a battery level, by name."""
+        out = []
+        for dev in indigo.devices:
+            try:
+                if bl is not None and bl.is_battery_device(dev):
+                    out.append((str(dev.id), dev.name))
+            except Exception:
+                continue
+        return sorted(out, key=lambda item: item[1].lower())
+
+    def _save_battery_info(self, dev, updates):
+        """Merge updates into this device's entry in battery_info.json. True on success.
+
+        Written beside the old file's copy (.bak) and moved into place, so a crash
+        cannot leave half a file; a file that cannot be read is left alone.
+        """
+        try:
+            os.makedirs(os.path.dirname(BATTERY_INFO_FILE), exist_ok=True)
+            if os.path.exists(BATTERY_INFO_FILE):
+                with open(BATTERY_INFO_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError("the file does not hold a JSON object")
+                shutil.copy2(BATTERY_INFO_FILE, f"{BATTERY_INFO_FILE}.bak")
+            else:
+                data = {"_comment": "Device Health Monitor battery details. Key is a device "
+                                    "id or name; type, count and replaced (2026-12-10) are optional."}
+            devices = data.setdefault("devices", {})
+            if not isinstance(devices, dict):
+                raise ValueError("'devices' is not a table")
+            entry = devices.get(str(dev.id))
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            entry.update(updates)
+            devices[str(dev.id)] = entry
+            temp = f"{BATTERY_INFO_FILE}.tmp"
+            with open(temp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=4, ensure_ascii=False)
+            os.replace(temp, BATTERY_INFO_FILE)
+            return True
+        except Exception as e:
+            log(f"Failed to save battery details: {e}", level="ERROR")
+            return False
+
+    # ------------------------------------------------------------------
     # Alert state persistence (device-level scan)
     # ------------------------------------------------------------------
 
@@ -4652,6 +4840,65 @@ class Plugin(indigo.PluginBase):
             level="WARNING")
         return True
 
+    def menuShowBatteryReport(self, valuesDict=None, typeId=None):
+        with self._state_lock():
+            if bl is None:
+                log("Battery tracking is not available: battery_logic.py is missing", level="ERROR")
+                return True
+            now = datetime.now()
+            rows = self._battery_rows(now)
+            log("--- Battery report ---")
+            for line in bl.report_lines(rows, now):
+                log(line)
+            return True
+
+    def _battery_device_from(self, valuesDict):
+        try:
+            dev_id = int(str((valuesDict or {}).get("deviceId", "")).strip())
+            return indigo.devices[dev_id]
+        except Exception:
+            log("Battery details: choose a device from the list first.", level="WARNING")
+            return None
+
+    def menuSetBatteryDetails(self, valuesDict=None, typeId=None):
+        with self._state_lock():
+            dev = self._battery_device_from(valuesDict)
+            if dev is None:
+                return True
+            kind = str((valuesDict or {}).get("batteryType", "") or "").strip()
+            raw = str((valuesDict or {}).get("batteryCount", "") or "").strip()
+            updates = {}
+            if kind:
+                updates["type"] = kind
+            if raw:
+                try:
+                    count = int(raw)
+                    if not 1 <= count <= 20:
+                        raise ValueError
+                    updates["count"] = count
+                except ValueError:
+                    log(f"Battery details: the count must be a whole number from 1 to 20, "
+                        f"not {raw!r}. Nothing was saved.", level="WARNING")
+                    return True
+            if not updates:
+                log("Battery details: enter a type, a count or both. Nothing was saved.",
+                    level="WARNING")
+                return True
+            if self._save_battery_info(dev, updates):
+                log(f"Battery details saved for {dev.name}: "
+                    f"{', '.join(f'{k} {v}' for k, v in updates.items())}.")
+            return True
+
+    def menuMarkBatteryReplaced(self, valuesDict=None, typeId=None):
+        with self._state_lock():
+            dev = self._battery_device_from(valuesDict)
+            if dev is None:
+                return True
+            today = date.today().isoformat()
+            if self._save_battery_info(dev, {"replaced": today}):
+                log(f"Battery changed today recorded for {dev.name}.")
+            return True
+
     def showPluginInfo(self, valuesDict=None, typeId=None):
         if log_startup_banner:
             log_startup_banner(self.pluginId, self.pluginDisplayName, self.pluginVersion, extras=[
@@ -4671,6 +4918,10 @@ class Plugin(indigo.PluginBase):
                 ("Watchdog tuned:", f"{len(self.watchdog_overrides)} plugin(s)"),
                 ("Watchdog excluded:", f"{len(self.watchdog_exclude)} plugin(s)"),
                 ("Watchdog config:",  WATCHDOG_CONFIG_FILE),
+                ("Battery tracking:", f"{'ON' if self.battery_tracking else 'OFF'}, low at "
+                                      f"{self.battery_low_percent}%, phone message "
+                                      f"{'ON' if self.battery_notify else 'OFF'}"),
+                ("Battery file:",     BATTERY_INFO_FILE),
             ])
         else:
             indigo.server.log(f"{self.pluginDisplayName} v{self.pluginVersion} | "

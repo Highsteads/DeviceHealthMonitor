@@ -42,6 +42,37 @@
         <Name>Reset Watchdog Restart Counters</Name>
         <CallbackMethod>menuResetRestartCounters</CallbackMethod>
     </MenuItem>
+    <MenuItem id="sep_battery" isSeparator="true"/>
+    <MenuItem id="menuShowBatteryReport">
+        <Name>Show Battery Report</Name>
+        <CallbackMethod>menuShowBatteryReport</CallbackMethod>
+    </MenuItem>
+    <MenuItem id="menuSetBatteryDetails">
+        <Name>Set Battery Type and Count...</Name>
+        <CallbackMethod>menuSetBatteryDetails</CallbackMethod>
+        <ConfigUI>
+            <Field id="deviceId" type="menu">
+                <Label>Device:</Label>
+                <List class="self" method="batteryDeviceList" dynamicReload="true"/>
+            </Field>
+            <Field id="batteryType" type="textfield">
+                <Label>Cell type (e.g. CR2032):</Label>
+            </Field>
+            <Field id="batteryCount" type="textfield">
+                <Label>Number of cells:</Label>
+            </Field>
+        </ConfigUI>
+    </MenuItem>
+    <MenuItem id="menuMarkBatteryReplaced">
+        <Name>Mark Battery Changed Today...</Name>
+        <CallbackMethod>menuMarkBatteryReplaced</CallbackMethod>
+        <ConfigUI>
+            <Field id="deviceId" type="menu">
+                <Label>Device:</Label>
+                <List class="self" method="batteryDeviceList" dynamicReload="true"/>
+            </Field>
+        </ConfigUI>
+    </MenuItem>
     <MenuItem id="sep1" isSeparator="true"/>
     <MenuItem id="showPluginInfo">
         <Name>Show Plugin Info</Name>

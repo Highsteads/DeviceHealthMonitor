@@ -223,6 +223,10 @@ def plugin_mod(indigo_mod, tmp_path, monkeypatch):
                         str(tmp_path / "watchdog_plugins.json"))
     monkeypatch.setattr(plugin, "PRESENCE_GATED_FILE",
                         str(tmp_path / "presence_gated.json"))
+    monkeypatch.setattr(plugin, "BATTERY_INFO_FILE",
+                        str(tmp_path / "battery_info.json"))
+    monkeypatch.setattr(plugin, "BATTERY_LIBRARY_FILE",
+                        os.path.join(SERVER_PLUGIN, "battery_library.json"))
     return plugin
 
 
