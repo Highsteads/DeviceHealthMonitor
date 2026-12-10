@@ -17,6 +17,7 @@
 
 import json
 import os
+import pytest
 import sys
 from datetime import datetime, timedelta
 
@@ -390,3 +391,76 @@ def test_pref_limits_and_defaults(plugin_mod):
     assert p.battery_tracking is True and p.battery_notify is False
     q = plugin_mod.Plugin("x", "y", "2.18.0", {"batteryNotify": "true", "batteryTracking": "false"})
     assert q.battery_notify is True and q.battery_tracking is False
+
+
+# ---------------------------------------------------------------- repeat control (2.18.0 audit)
+
+def test_one_battery_changed_does_not_reannounce_the_others(plugin, indigo_mod, pushover):
+    plugin.battery_notify = True
+    indigo_mod.devices[1] = _z2m(1, "Hall Door", 10)
+    indigo_mod.devices[2] = _z2m(2, "Loft Window", 10)
+    plugin._run_battery_scan()
+    assert len(pushover.sent) == 1
+    indigo_mod.devices[1].batteryLevel = 100       # one changed
+    plugin._run_battery_scan()
+    plugin._run_battery_scan()
+    assert len(pushover.sent) == 1 and plugin._battery_told == ["2:low"]
+
+
+def test_new_low_message_names_only_the_new_device(plugin, indigo_mod, pushover):
+    plugin.battery_notify = True
+    indigo_mod.devices[1] = _z2m(1, "Hall Door", 10)
+    plugin._run_battery_scan()
+    indigo_mod.devices[2] = _z2m(2, "Loft Window", 9)
+    plugin._run_battery_scan()
+    assert len(pushover.sent) == 2
+    body = pushover.sent[1][1]["msgBody"].lower()
+    assert "loft window" in body and "hall door" not in body
+
+
+def test_silent_device_keeps_its_key_and_is_not_reannounced_on_return(plugin, indigo_mod, pushover):
+    plugin.battery_notify = True
+    indigo_mod.devices[1] = _z2m(1, "Hall Door", 10)
+    plugin._run_battery_scan()
+    plugin.alerted[1] = NOW                        # goes offline
+    plugin._run_battery_scan()
+    assert plugin._battery_told == ["1:low"]
+    del plugin.alerted[1]                          # comes back, still low
+    plugin._run_battery_scan()
+    assert len(pushover.sent) == 1
+
+
+def test_key_clears_only_beyond_the_hysteresis_margin(plugin, indigo_mod, pushover):
+    plugin.battery_notify = True
+    limit = plugin.battery_low_percent
+    indigo_mod.devices[1] = _z2m(1, "Hall Door", limit - 5)
+    plugin._run_battery_scan()
+    indigo_mod.devices[1].batteryLevel = limit + 5     # ok, but not past the margin
+    plugin._run_battery_scan()
+    assert plugin._battery_told == ["1:low"]
+    indigo_mod.devices[1].batteryLevel = limit - 1     # low again: no repeat
+    plugin._run_battery_scan()
+    assert len(pushover.sent) == 1
+    indigo_mod.devices[1].batteryLevel = limit + 6     # past the margin: forgotten
+    plugin._run_battery_scan()
+    assert plugin._battery_told == []
+    indigo_mod.devices[1].batteryLevel = limit - 1
+    plugin._run_battery_scan()
+    assert len(pushover.sent) == 2
+
+
+def test_next_told_keeps_old_and_names_only_new():
+    rows = [_row(1, "A", 10, "low"), _row(2, "B", 10, "low")]
+    kept, new = bl.next_told(rows, ["1:low"], 30)
+    assert kept == ["1:low"] and new == ["2:low"]
+
+
+# ---------------------------------------------------------------- never overwrite valid non-object JSON
+
+@pytest.mark.parametrize("text", ["[1, 2]", "42", '"text"', "null"])
+def test_menu_will_not_overwrite_valid_json_that_is_not_an_object(plugin_mod, plugin, indigo_mod, text):
+    indigo_mod.devices[1] = _z2m(1, "Hall Door", 50)
+    with open(plugin_mod.BATTERY_INFO_FILE, "w") as f:
+        f.write(text)
+    plugin.menuSetBatteryDetails({"deviceId": "1", "batteryType": "AA"})
+    assert open(plugin_mod.BATTERY_INFO_FILE).read() == text

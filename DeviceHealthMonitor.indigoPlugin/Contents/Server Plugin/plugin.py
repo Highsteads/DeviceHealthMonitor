@@ -4448,14 +4448,16 @@ class Plugin(indigo.PluginBase):
         rows = self._battery_rows(now)
         ids = {r["id"] for r in rows}
         self._battery_records = {k: v for k, v in self._battery_records.items() if k in ids}
-        keys = bl.low_keys(rows)
         if self.battery_notify:
-            if keys and keys != self._battery_told:
-                built = bl.message(rows, now)
+            kept, new = bl.next_told(rows, self._battery_told, self.battery_low_percent)
+            told = kept
+            if new:
+                new_ids = {int(k.split(":", 1)[0]) for k in new}
+                built = bl.message(rows, now, only_ids=new_ids)
                 if built and self._send_pushover(built[0], cap_body(built[1])):
-                    self._battery_told = keys
-            elif not keys and self._battery_told:
-                self._battery_told = []      # all changed; no message for good news
+                    told = sorted(kept + new)
+                # a failed send leaves the new keys untold, so the next scan retries them
+            self._battery_told = told
         if (json.dumps(self._battery_records, sort_keys=True) != before):
             self._persist_battery_state()
         elif self._battery_told != self._battery_told_saved():

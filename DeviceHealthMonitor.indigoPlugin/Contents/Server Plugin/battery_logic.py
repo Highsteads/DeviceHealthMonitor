@@ -445,8 +445,39 @@ def low_keys(rows):
     return sorted(f"{r['id']}:low" for r in rows if r["verdict"] == "low")
 
 
-def message(rows, now):
-    """(title, sentences) for the optional Pushover, or None when nothing is low."""
+CLEAR_MARGIN = 5     # points above the low threshold before a device counts as changed
+
+
+def next_told(rows, told, low_percent, margin=CLEAR_MARGIN):
+    """(kept, new) low keys. `kept` is every key told before that still stands, `new` the keys
+    to announce now.
+
+    A key is dropped only when its device reads well again: a valve flag of ok, or a level more
+    than `margin` points above the threshold. A device that is silent, offline, unreadable or
+    inside the margin keeps its key, so it is not announced again when it comes back. A device
+    no longer tracked drops its key. Changing one battery never touches the other keys.
+    """
+    by_id = {str(r["id"]): r for r in rows}
+    kept = []
+    for key in told:
+        row = by_id.get(key.split(":", 1)[0])
+        if row is None:
+            continue                          # no longer tracked
+        if row["verdict"] == "ok" and (
+                row.get("flag") is not None
+                or (row.get("level") is not None and row["level"] > low_percent + margin)):
+            continue                          # reads well again: forget it
+        kept.append(key)                      # low, silent, unreadable or inside the margin
+    new = [k for k in low_keys(rows) if k not in kept]
+    return sorted(kept), new
+
+
+def message(rows, now, only_ids=None):
+    """(title, sentences) for the optional Pushover, or None when nothing is low.
+
+    With only_ids, devices not in it are left out (they were told about before)."""
+    if only_ids is not None:
+        rows = [r for r in rows if r["verdict"] != "low" or r["id"] in only_ids]
     low = [r for r in rows if r["verdict"] == "low"]
     if not low:
         return None

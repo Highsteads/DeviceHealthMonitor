@@ -136,7 +136,7 @@
         <Label>Send a Pushover when a battery is low</Label>
     </Field>
     <Field id="label_battery_info" type="label">
-        <Label>Reads every device that gives a battery level and says which cell it takes, from a bundled library (the Battery Notes library) or from battery_info.json. The report also lists the cells to buy. A message goes out only when the set of low batteries changes, never for a level drifting by a point. Silence is not repeated here: a battery device that stops reporting is the offline alert's job. Leave the Pushover box clear if another script or plugin already sends battery messages, or each low battery will be reported twice.</Label>
+        <Label>Reads every device that gives a battery level and says which cell it takes, from a bundled library (the Battery Notes library) or from battery_info.json. The report also lists the cells to buy. A message goes out once for each battery that turns low. It is not repeated while the battery stays low, while the device is offline, or if the level wobbles near the limit: a battery counts as changed only when it reads more than 5 points above the limit. Silence is not repeated here: a battery device that stops reporting is the offline alert's job. Leave the Pushover box clear if another script or plugin already sends battery messages, or each low battery will be reported twice.</Label>
     </Field>
 
     <Field id="sep_debug" type="separator"/>

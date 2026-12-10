@@ -88,6 +88,10 @@ The [full guide](https://highsteads.github.io/DeviceHealthMonitor/) goes through
 
 Every version is listed in the [version history](https://highsteads.github.io/DeviceHealthMonitor/changelog.html).
 
+## Acknowledgements
+
+The battery types come from the [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes) library by Andrew Jackson, used under its MIT licence. The licence text ships with the plugin as `BATTERY_NOTES_LICENSE.txt`.
+
 ## Authors & licence
 
 Vibed into existence by **CliveS**, who knew what he wanted, argued until he got it, and tested it on a real house. Typed at inhuman speed by **Claude** (Anthropic), who mostly did as it was told.
